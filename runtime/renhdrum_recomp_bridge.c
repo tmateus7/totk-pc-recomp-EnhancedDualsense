@@ -125,6 +125,7 @@ static struct {
     RenHdcTriggerPreset *(*preset_create)(void);
     void (*preset_destroy)(RenHdcTriggerPreset *);
     void (*preset_set)(RenHdcTriggerPreset *, uint8_t, float, uint32_t);
+    void (*preset_set_strength)(RenHdcTriggerPreset *, int32_t); /* optional (0.7.2+) */
     int32_t (*preset_tick)(RenHdcTriggerPreset *, uint32_t, uint8_t *);
     int32_t (*hd_speaker_block)(int32_t, uint8_t *);
     int32_t (*hd_trigger_block)(int32_t, const uint8_t *, uint8_t *);
@@ -139,6 +140,7 @@ static struct {
     void (*dir_pull)(RenHdcTriggerDirector *, uint8_t, float, uint32_t);
     void (*dir_ammo)(RenHdcTriggerDirector *, uint8_t, int32_t);
     void (*dir_game_rumble)(RenHdcTriggerDirector *, float, uint32_t);
+    void (*dir_set_strength)(RenHdcTriggerDirector *, int32_t); /* optional (0.7.2+) */
     int32_t (*dir_tick)(RenHdcTriggerDirector *, uint8_t, uint32_t, uint8_t *);
 
     int32_t (*game_audio_sync_store)(RenHdcDualSenseDsp *, const RenHdcStore *);
@@ -347,6 +349,8 @@ static RenHdcSoundTable *rh_snd_tbl = NULL;
 static volatile LONG rh_director_ready = 0;
 static volatile LONG rh_snd_tbl_ready = 0;
 static volatile LONG rh_load_tried_fast = 0;
+/* "dualsense_trigger_strength" (CHOICE 0..3 = 25/50/75/100 %) as percent; refreshed by the DualSense loop. */
+static volatile LONG rh_trig_strength_pct = 100;
 
 static uint32_t rh_now_ms(void) {
     return (uint32_t)((hos_now_ns() / 1000) / 1000);
@@ -1523,6 +1527,10 @@ static void rh_ds_trigger_step(int slot_idx, int64_t now_us, int is_right,
                     LONG packed = InterlockedCompareExchange(&rh_preset_packed[is_right], 0, 0);
                     uint8_t pid = (uint8_t)((packed >> 16) & 0xFF);
                     float plvl = (float)(packed & 0xFFFF) / 1000.0f;
+                    if (rh.preset_set_strength) {
+                        rh.preset_set_strength(slot->preset[is_right],
+                                               (int32_t)InterlockedCompareExchange(&rh_trig_strength_pct, 0, 0));
+                    }
                     rh.preset_set(slot->preset[is_right], pid, plvl, now_ms);
                     if (pid == 12) {   /* IMPACT_PULSE: for RH_PULSE_BEATS_TRI_MS it beats layer 1 (plan 143 6c round 1) */
                         slot->pulse_until_ms[is_right] = now_ms + RH_PULSE_BEATS_TRI_MS;
@@ -2201,6 +2209,13 @@ static DWORD WINAPI rh_worker(void *arg) {
                     hd_trig_on = rh_store_get_locked("dualsense_haptics", 1) != 0 &&
                                  rh_store_get_locked("dualsense_hd_haptics", 1) != 0 &&
                                  rh_store_get_locked("dualsense_hd_triggers", 1) != 0;
+                    {   /* choice index 0..3 -> 25..100 %; 100 % = unchanged feel */
+                        int sidx = rh_store_get_locked("dualsense_trigger_strength", 3);
+                        if (sidx < 0) sidx = 0;
+                        if (sidx > 3) sidx = 3;
+                        InterlockedExchange(&rh_trig_strength_pct, (LONG)((sidx + 1) * 25));
+                        if (rh_dir && rh.dir_set_strength) rh.dir_set_strength(rh_dir, (int32_t)((sidx + 1) * 25));
+                    }
                     if (rh_dir && rh.dir_tick && hd_trig_on) {
                         for (int s = 0; s < 2; s++) {
                             if (InterlockedCompareExchange(&rh_preset_manual[s], 0, 0) == 0) {
@@ -2350,6 +2365,7 @@ static void rh_apply_settings_live(void) {
         RhDsSlot *slot = &rh_ds_slots[i];
         AcquireSRWLockShared(&slot->lock);
         int active = slot->active;
+        int is_bt = slot->is_bt;
         int vol = slot->dsp_vol;
         int crisp = slot->dsp_crisp;
         ReleaseSRWLockShared(&slot->lock);
@@ -2360,8 +2376,10 @@ static void rh_apply_settings_live(void) {
             continue;
         }
 
-        if ((vol != u.dualsense_volume || crisp != u.dualsense_crisp_notes) && rh.ds_create && rh.ds_destroy) {
-            RenHdcDualSenseDsp *new_dsp = rh.ds_create(u.dualsense_volume, u.dualsense_crisp_notes != 0);
+        /* Bluetooth follows the core default dualsense_bt_crisp_notes=false. */
+        int want = is_bt ? 0 : u.dualsense_crisp_notes;
+        if ((vol != u.dualsense_volume || crisp != want) && rh.ds_create && rh.ds_destroy) {
+            RenHdcDualSenseDsp *new_dsp = rh.ds_create(u.dualsense_volume, want != 0);
             if (new_dsp) {
                 RenHdcDualSenseDsp *old_dsp = new_dsp;
                 rh_ds_sync_game_audio_dsp(new_dsp);
@@ -2375,7 +2393,7 @@ static void rh_apply_settings_live(void) {
                     slot->dsp = new_dsp;
                     ReleaseSRWLockExclusive(&slot->dsp_lock);
                     slot->dsp_vol = u.dualsense_volume;
-                    slot->dsp_crisp = u.dualsense_crisp_notes;
+                    slot->dsp_crisp = want;
                 }
                 ReleaseSRWLockExclusive(&slot->lock);
                 if (old_dsp) rh.ds_destroy(old_dsp);
@@ -2600,6 +2618,7 @@ int rh_load(void) {
     rh_load_proc(&rh.preset_create, rh.dll, "renhdrum_trigger_preset_create");
     rh_load_proc(&rh.preset_destroy, rh.dll, "renhdrum_trigger_preset_destroy");
     rh_load_proc(&rh.preset_set, rh.dll, "renhdrum_trigger_preset_set");
+    rh_load_proc(&rh.preset_set_strength, rh.dll, "renhdrum_trigger_preset_set_strength");
     rh_load_proc(&rh.preset_tick, rh.dll, "renhdrum_trigger_preset_tick");
     if (rh_has_trigger_preset_api()) {
         InterlockedExchange(&rh_presets_ready, 1);
@@ -2618,6 +2637,7 @@ int rh_load(void) {
     rh_load_proc(&rh.dir_pull, rh.dll, "renhdrum_trigger_director_pull");
     rh_load_proc(&rh.dir_ammo, rh.dll, "renhdrum_trigger_director_ammo");
     rh_load_proc(&rh.dir_game_rumble, rh.dll, "renhdrum_trigger_director_game_rumble");
+    rh_load_proc(&rh.dir_set_strength, rh.dll, "renhdrum_trigger_director_set_strength");
     rh_load_proc(&rh.dir_tick, rh.dll, "renhdrum_trigger_director_tick");
 
     rh_load_proc(&rh.game_audio_sync_store, rh.dll, "renhdrum_game_audio_sync_store");
@@ -2891,7 +2911,8 @@ void rh_attach(void *pad) {
                 return;
             }
 
-            RenHdcDualSenseDsp *dsp = rh.ds_create(u.dualsense_volume, u.dualsense_crisp_notes != 0);
+            /* Bluetooth follows the core default dualsense_bt_crisp_notes=false. */
+            RenHdcDualSenseDsp *dsp = rh.ds_create(u.dualsense_volume, false);
             if (!dsp) {
                 if (sdl.hid_close) sdl.hid_close(hid_dev);
                 hos_log("renhdrum: off (dualsense dsp create failed)");
@@ -2916,7 +2937,7 @@ void rh_attach(void *pad) {
             memcpy(slot->hid_path, hid_copy, sizeof(slot->hid_path));
             slot->dsp = dsp;
             slot->dsp_vol = u.dualsense_volume;
-            slot->dsp_crisp = u.dualsense_crisp_notes;
+            slot->dsp_crisp = 0;
             slot->bt_hid = hid_dev;
             slot->bt_unsupported = 0;
             slot->bt_starting = 0;
