@@ -26,6 +26,7 @@
 #include <string.h>
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include "cfg.h"
 
 #define RH_STALE_US 250000LL
 #define RH_RESEND_US 40000LL
@@ -338,7 +339,7 @@ static int rh_sdl_get_button(void *pad, int button) {
     return 0;
 }
 
-/* ---- Settings store + renhdrum.ini ---- */
+/* ---- Settings store + totk.ini ---- */
 static SRWLOCK rh_store_lock = SRWLOCK_INIT;
 static const RenHdcOption *rh_opts = NULL;
 static int32_t rh_opt_count = 0;
@@ -407,13 +408,6 @@ static float rh_shape_amp(float amplitude) {
     return shaped;
 }
 
-static char *rh_trim(char *s) {
-    while (*s && isspace((unsigned char)*s)) s++;
-    size_t n = strlen(s);
-    while (n > 0 && isspace((unsigned char)s[n - 1])) s[--n] = '\0';
-    return s;
-}
-
 static int rh_build_exe_sibling_path(const WCHAR *filename, WCHAR *out_path, size_t out_cap) {
     if (!rh_has_exe_dir) return 0;
     size_t dlen = wcslen(rh_exe_dir);
@@ -424,75 +418,42 @@ static int rh_build_exe_sibling_path(const WCHAR *filename, WCHAR *out_path, siz
     return 1;
 }
 
+static void rh_cfg_key_for_opt(const char *opt_key, char *out, size_t cap, int with_prefix) {
+    const char *pfx = with_prefix ? "TOTK_" : "";
+    if (strcmp(opt_key, "enable_hd_rumble") == 0) {
+        snprintf(out, cap, "%sHD_RUMBLE", pfx);
+        return;
+    }
+    int n = snprintf(out, cap, "%sHD_RUMBLE_", pfx);
+    if (n < 0 || (size_t)n >= cap) {
+        if (cap > 0) out[cap - 1] = '\0';
+        return;
+    }
+    size_t pos = (size_t)n;
+    for (const char *p = opt_key; *p && pos + 1 < cap; p++) {
+        out[pos++] = (char)toupper((unsigned char)*p);
+    }
+    out[pos] = '\0';
+}
+
 static void rh_ini_load_locked(void) {
-    if (!rh_store || !rh.store_set) return;
-    WCHAR ini_path[MAX_PATH];
-    if (!rh_build_exe_sibling_path(L"renhdrum.ini", ini_path, MAX_PATH)) return;
-    FILE *fp = _wfopen(ini_path, L"r");
-    if (!fp) return;
-    char line[512];
-    while (fgets(line, sizeof(line), fp)) {
-        char *p = rh_trim(line);
-        if (*p == '\0' || *p == '#' || *p == ';' || *p == '[') continue;
-        char *eq = strchr(p, '=');
-        if (!eq) continue;
-        *eq = '\0';
-        char *key = rh_trim(p);
-        char *val_str = rh_trim(eq + 1);
-        if (!*key || !*val_str) continue;
+    if (!rh_store || !rh.store_set || !rh_opts || rh_opt_count <= 0 ||
+        rh_opt_stride < (int32_t)sizeof(RenHdcOption))
+        return;
+    for (int32_t i = 0; i < rh_opt_count; i++) {
+        const RenHdcOption *opt = (const RenHdcOption *)((const uint8_t *)rh_opts +
+                                  (size_t)i * (size_t)rh_opt_stride);
+        if (!opt->key) continue;
+        char cfg_key[96];
+        rh_cfg_key_for_opt(opt->key, cfg_key, sizeof cfg_key, 1);
+        const char *val_str = cfg_get(cfg_key);
+        if (!val_str || !*val_str) continue;
         char *end = NULL;
         long val = strtol(val_str, &end, 10);
         if (end != val_str && *end == '\0') {
-            rh.store_set(rh_store, key, (int32_t)val);
+            rh.store_set(rh_store, opt->key, (int32_t)val);
         }
     }
-    fclose(fp);
-}
-
-static void rh_ini_save(void) {
-    WCHAR ini_path[MAX_PATH];
-    if (!rh_build_exe_sibling_path(L"renhdrum.ini", ini_path, MAX_PATH)) return;
-
-    int32_t count = 0;
-    int *vals = NULL;
-    const char **keys = NULL;
-
-    AcquireSRWLockShared(&rh_store_lock);
-    if (rh_store && rh.store_get && rh_opts && rh_opt_count > 0 &&
-        rh_opt_stride >= (int32_t)sizeof(RenHdcOption)) {
-        count = rh_opt_count;
-        vals = (int *)malloc((size_t)count * sizeof(int));
-        keys = (const char **)malloc((size_t)count * sizeof(const char *));
-        if (vals && keys) {
-            for (int32_t i = 0; i < count; i++) {
-                const RenHdcOption *opt = (const RenHdcOption *)((const uint8_t *)rh_opts +
-                                          (size_t)i * (size_t)rh_opt_stride);
-                keys[i] = opt->key;
-                int32_t v = opt->def;
-                if (opt->key) rh.store_get(rh_store, opt->key, &v);
-                vals[i] = (int)v;
-            }
-        } else {
-            free(vals);
-            free(keys);
-            vals = NULL;
-            keys = NULL;
-            count = 0;
-        }
-    }
-    ReleaseSRWLockShared(&rh_store_lock);
-
-    if (count <= 0) return;
-    FILE *fp = _wfopen(ini_path, L"w");
-    if (fp) {
-        fputs("# RenHDrum settings\n[RenHDrum]\n", fp);
-        for (int32_t i = 0; i < count; i++) {
-            if (keys[i]) fprintf(fp, "%s=%d\n", keys[i], vals[i]);
-        }
-        fclose(fp);
-    }
-    free(vals);
-    free(keys);
 }
 
 static int rh_resolve_pro_settings(RenHdcSettings *out, int bt) {
@@ -3454,7 +3415,6 @@ void rh_set_game_sounds_enabled(int on) {
         for (int i = 0; i < RH_MAX_PADS; i++) {
             rh_ds_sync_hd_haptics_slot(i);
         }
-        rh_ini_save();
         /* TEMP_RH_VCM_DBG: remove before final build/commit */
         hos_log("[rh vcm dbg] speaker sync dualsense_game_sounds=%d", (int)want);
     }
@@ -4139,7 +4099,14 @@ int rh_option_set(const char *key, int value) {
         }
     }
     rh_apply_settings_live();
-    rh_ini_save();
+    {
+        char cfg_key[96];
+        char vbuf[32];
+        rh_cfg_key_for_opt(key, cfg_key, sizeof cfg_key, 1);
+        snprintf(vbuf, sizeof vbuf, "%d", value);
+        cfg_set(cfg_key, vbuf);
+        cfg_save();
+    }
     return RENHDRUM_OK;
 }
 
@@ -4190,6 +4157,9 @@ void rh_option_reset(void) {
     rh_load();
     int32_t res = RENHDRUM_ERR_INVALID_ARG;
     int prev_triggers = 1;
+    char kbufs[64][96];
+    const char *reset_keys[64];
+    int n_reset = 0;
     AcquireSRWLockExclusive(&rh_store_lock);
     prev_triggers = rh_store_get_locked("dualsense_hd_triggers", 1) != 0 ? 1 : 0;
     if (rh_store && rh.store_reset) {
@@ -4197,6 +4167,17 @@ void rh_option_reset(void) {
         LONG host_gs = InterlockedCompareExchange(&rh_game_sounds_host_want, -1, -1);
         if (res == RENHDRUM_OK && host_gs >= 0 && rh.store_set) {
             rh.store_set(rh_store, "dualsense_game_sounds", host_gs ? 1 : 0);
+        }
+    }
+    if (res == RENHDRUM_OK && rh_opts && rh_opt_count > 0 &&
+        rh_opt_stride >= (int32_t)sizeof(RenHdcOption)) {
+        for (int32_t i = 0; i < rh_opt_count && n_reset < 64; i++) {
+            const RenHdcOption *opt = (const RenHdcOption *)((const uint8_t *)rh_opts +
+                                      (size_t)i * (size_t)rh_opt_stride);
+            if (!opt->key || strcmp(opt->key, "enable_hd_rumble") == 0) continue;
+            rh_cfg_key_for_opt(opt->key, kbufs[n_reset], sizeof kbufs[n_reset], 0);
+            reset_keys[n_reset] = kbufs[n_reset];
+            n_reset++;
         }
     }
     ReleaseSRWLockExclusive(&rh_store_lock);
@@ -4207,7 +4188,8 @@ void rh_option_reset(void) {
         hos_log("renhdrum: hd triggers on");
     }
     rh_apply_settings_live();
-    rh_ini_save();
+    if (n_reset > 0) cfg_reset(reset_keys, n_reset);
+    cfg_save();
 }
 
 /* ---- HD Haptics+ thin wrappers (TriggerDirector, Game Audio, SoundTable) ---- */

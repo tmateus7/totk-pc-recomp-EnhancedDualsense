@@ -1174,11 +1174,18 @@ static void hd_rumble_option_row(int idx, int scope_id, uint32_t active_dev, int
         !input_haptics_extended()) {
         disabled = true;
         dnote = menu_text(UI_MENU_HAPTICS_VANILLA);
+    } else if (!disabled && !strcmp(opt->key, "dualsense_trigger_strength") &&
+               !input_haptics_adaptive_triggers_on()) {
+        disabled = true;
+        dnote = menu_text(UI_MENU_OFF);
     }
     if (!disabled && (opt->flags & RENHDRUM_OPT_NEEDS_GAME_AUDIO)) {
         if (!input_haptics_extended()) {
             disabled = true;
             dnote = menu_text(UI_MENU_HAPTICS_VANILLA);
+        } else if (!input_haptics_speaker_on()) {
+            disabled = true;
+            dnote = menu_text(UI_MENU_OFF);
         } else if (input_speaker_routing() == INPUT_SPEAKER_GAME) {
             disabled = true;
             dnote = menu_text(UI_MENU_SPEAKER_GAME);
@@ -1239,7 +1246,7 @@ static void hd_rumble_option_row(int idx, int scope_id, uint32_t active_dev, int
 
 static bool hd_rumble_opt_supported(const RenHdcOption *o) {
     if (!o || !o->key) return false;
-    if (!strcmp(o->key, "dualsense_game_sounds")) return false;
+    if (!strcmp(o->key, "dualsense_game_sounds") || !strcmp(o->key, "dualsense_hd_triggers")) return false;
     if ((o->flags & RENHDRUM_OPT_NEEDS_GAME_LAYER) && rt_game_version != 143) return false;
     return true;
 }
@@ -1283,7 +1290,7 @@ static void hd_rumble_draw_dualsense_basic(int count, int scope_id, uint32_t act
     }
 
     if (master_off) opt_disable_next_text(master_note);
-    static const UiTextId haptics_modes[] = {UI_MENU_HAPTICS_EXTENDED, UI_MENU_HAPTICS_VANILLA};
+    static const UiTextId haptics_modes[] = {UI_MENU_HAPTICS_VANILLA, UI_MENU_HAPTICS_EXTENDED};
     if (opt_choice("TOTK_HAPTICS_MODE", UI_MENU_HAPTICS_MODE, haptics_modes, 2, UI_MENU_HAPTICS_MODE_DESC)) {
         input_sync_speaker_routing();
     }
@@ -1294,6 +1301,15 @@ static void hd_rumble_draw_dualsense_basic(int count, int scope_id, uint32_t act
     else if (ds_type != 2) opt_disable_next_text(menu_text(UI_MENU_HD_REQUIRES_PARENT));
     opt_toggle("TOTK_HAPTICS_ADAPTIVE_TRIGGERS", UI_MENU_HAPTICS_ADAPTIVE_TRIGGERS,
                UI_MENU_HAPTICS_ADAPTIVE_TRIGGERS_DESC);
+    if (ds_type == 2) {
+        for (int i = 0; i < count; i++) {
+            const RenHdcOption *o = rh_option_at(i);
+            if (!hd_rumble_opt_supported(o) || strcmp(o->key, "dualsense_trigger_strength") != 0) continue;
+            if (active_dev == INPUT_HD_DEV_DUALSENSE && o->link != 0 && o->link != active_link) continue;
+            hd_rumble_option_row(i, scope_id, active_dev, active_link, master_off, master_note);
+            break;
+        }
+    }
     if (master_off) opt_disable_next_text(master_note);
     else if (ds_type != 2) opt_disable_next_text(menu_text(UI_MENU_HD_REQUIRES_PARENT));
     opt_toggle("TOTK_HAPTICS_TRIGGER_VIBRATION", UI_MENU_HAPTICS_TRIGGER_VIBRATION,
@@ -1320,7 +1336,8 @@ static void hd_rumble_draw_dualsense_basic(int count, int scope_id, uint32_t act
         const RenHdcOption *o = rh_option_at(i);
         if (!hd_rumble_opt_supported(o)) continue;
         if (!strcmp(o->key, "enable_hd_rumble") || !strcmp(o->key, "dualsense_haptics") ||
-            !strcmp(o->key, "dualsense_hd_haptics") || !strcmp(o->key, "dualsense_volume"))
+            !strcmp(o->key, "dualsense_hd_haptics") || !strcmp(o->key, "dualsense_volume") ||
+            !strcmp(o->key, "dualsense_trigger_strength"))
             continue;
         if (o->tier != 0 || (o->devices & INPUT_HD_DEV_DUALSENSE) == 0) continue;
         if (active_dev == INPUT_HD_DEV_DUALSENSE && o->link != 0 && o->link != active_link) continue;
@@ -1383,7 +1400,7 @@ static bool hd_rumble_is_recommended(int count, bool master_on) {
     if (!master_on) return false;
     for (int i = 0; i < count; i++) {
         const RenHdcOption *o = rh_option_at(i);
-        if (!o || !o->key || !strcmp(o->key, "dualsense_game_sounds"))
+        if (!o || !o->key || !strcmp(o->key, "dualsense_game_sounds") || !strcmp(o->key, "dualsense_hd_triggers"))
             continue;
         int val = o->def;
         rh_option_get(o->key, &val);
@@ -1552,7 +1569,7 @@ static void rows_hd_rumble(float scale) {
 static void rows_hd_rumble(float) {
     opt_slider("TOTK_RUMBLE_STRENGTH", UI_MENU_RUMBLE_STRENGTH, 0, 300, UI_MENU_RUMBLE_STRENGTH_DESC, 10, "%.0f %%");
     opt_slider("TOTK_RUMBLE_CURVE", UI_MENU_RUMBLE_CURVE, 0.2f, 1.5f, UI_MENU_RUMBLE_CURVE_DESC, 0.05f, "%.2f");
-    static const UiTextId haptics_modes[] = {UI_MENU_HAPTICS_EXTENDED, UI_MENU_HAPTICS_VANILLA};
+    static const UiTextId haptics_modes[] = {UI_MENU_HAPTICS_VANILLA, UI_MENU_HAPTICS_EXTENDED};
     opt_choice("TOTK_HAPTICS_MODE", UI_MENU_HAPTICS_MODE, haptics_modes, 2, UI_MENU_HAPTICS_MODE_DESC);
     opt_toggle("TOTK_HAPTICS_BODY", UI_MENU_HAPTICS_BODY, UI_MENU_HAPTICS_BODY_DESC);
     if (!input_haptics_extended()) opt_disable_next_text(menu_text(UI_MENU_HAPTICS_VANILLA));

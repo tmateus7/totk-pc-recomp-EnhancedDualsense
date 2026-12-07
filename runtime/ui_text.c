@@ -79,7 +79,7 @@ typedef struct { const char *lang; const char *const *text; } Row;
     [UI_MENU_HD_TRIGGERS] = "Game-aware triggers", \
     [UI_MENU_HD_HAPTICS_STRENGTH] = "Haptics strength", \
     [UI_MENU_HD_CREDIT] = "Powered by RenHDrum (github.com/trzz1214/RenHDrum)", \
-    [UI_MENU_HAPTICS_MODE] = "Game haptic mode", \
+    [UI_MENU_HAPTICS_MODE] = "Enhanced haptics", \
     [UI_MENU_HAPTICS_MODE_DESC] = "Extended Haptics: enables custom adaptive trigger profiles and enhanced VCM haptic effects. " \
                                   "Vanilla: uses only the game's native Switch HD Rumble packets with no custom triggers or VCM overlays.", \
     [UI_MENU_HAPTICS_EXTENDED] = "Extended Haptics", \

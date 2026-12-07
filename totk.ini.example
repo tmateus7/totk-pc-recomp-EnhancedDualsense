@@ -478,7 +478,7 @@
 # stronger, 1 = linear).
 # rumble_strength = 130
 # rumble_curve = 0.6
-# Authentic HD Rumble (renhdrum.dll + renhdrum.ini): Switch Pro, DualSense (with HD Haptics),
+# Authentic HD Rumble through RenHDrum (renhdrum.dll, settings in totk.ini): Switch Pro, DualSense (with HD Haptics),
 # Xbox One S, and Steam Controller 2026 (experimental). 0 uses the built-in two-motor rumble. Changes live in Controls.
 # hd_rumble = 1
 # Haptic preset (live): extended enables custom adaptive trigger profiles and enhanced VCM haptic effects;
