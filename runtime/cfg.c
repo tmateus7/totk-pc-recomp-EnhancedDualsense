@@ -198,6 +198,11 @@ static const char *const known[] = {
     "GYRO_BIAS_Y",
     "GYRO_BIAS_Z",
     "GYRO_CALIBRATION",
+    "HAPTICS_ADAPTIVE_TRIGGERS",
+    "HAPTICS_BODY",
+    "HAPTICS_MODE",
+    "HAPTICS_SPEAKER",
+    "HAPTICS_TRIGGER_VIBRATION",
     "HDR",
     "HDR_GAME_NITS",
     "HDR_HUE",
@@ -374,7 +379,6 @@ static const char *const known[] = {
     "RUMBLE",
     "RUMBLE_CURVE",
     "RUMBLE_STRENGTH",
-    "RUMBLE_TRIGGERS",
     "SCENE_UPSCALER",
     "SHADER_CACHE",
     "SHADER_MEMO",
@@ -391,6 +395,7 @@ static const char *const known[] = {
     "SHOTS_FULL",
     "SHUTTER_FIX",
     "SKIP_CS",
+    "SPEAKER_ROUTING",
     "SPEED_PROBE",
     "SPIN",
     "SPIN_HANDOFF_US",
@@ -544,8 +549,13 @@ static const struct { const char *key, *section; } sections[] = {
     {"GYRO_AUTO_BIAS", "input"},
     {"RUMBLE_STRENGTH", "input"},
     {"RUMBLE_CURVE", "input"},
-    {"RUMBLE_TRIGGERS", "input"},
     {"HD_RUMBLE", "input"},
+    {"HAPTICS_MODE", "input"},
+    {"HAPTICS_BODY", "input"},
+    {"HAPTICS_ADAPTIVE_TRIGGERS", "input"},
+    {"HAPTICS_TRIGGER_VIBRATION", "input"},
+    {"HAPTICS_SPEAKER", "input"},
+    {"SPEAKER_ROUTING", "input"},
     {"HD_RUMBLE_BT_AFTER_INPUT", "input"},
     {"HD_RUMBLE_BT_CRISP_NOTES", "input"},
     {"HD_RUMBLE_CRISP_NOTES", "input"},
@@ -782,8 +792,13 @@ static const CfgMeta metas[] = {
     {"GYRO_BIAS_Y", "", NULL, RESTART},
     {"GYRO_BIAS_Z", "", NULL, RESTART},
     {"GYRO_BIAS_PAD", "", NULL, RESTART},
-    {"RUMBLE_TRIGGERS", "0", "0|1", LIVE},
     {"HD_RUMBLE", "1", "0|1", LIVE},
+    {"HAPTICS_MODE", "extended", "extended|vanilla", LIVE},
+    {"HAPTICS_BODY", "1", "0|1", LIVE},
+    {"HAPTICS_ADAPTIVE_TRIGGERS", "1", "0|1", LIVE},
+    {"HAPTICS_TRIGGER_VIBRATION", "1", "0|1", LIVE},
+    {"HAPTICS_SPEAKER", "1", "0|1", LIVE},
+    {"SPEAKER_ROUTING", "both", "both|controller|game", LIVE},
     {"PAD_LAYOUT", "auto", "auto|nintendo|xbox", LIVE},
     {"PAD_BACKGROUND", "auto", "auto|0|1", RESTART},   // input.c start: SDL's background joystick events (#971, #1462)
     {"PROMPTS", "nintendo", "nintendo|xbox|playstation|pc", RESTART},
@@ -940,6 +955,7 @@ static void add(char *key, char *value, int line) {
     size_t vl = strlen(value);
     if (vl >= 2 && value[0] == '"' && value[vl - 1] == '"') value[vl - 1] = 0, value++;
     if (!*key) return;
+    if (!strcmp(key, "VCM_SPEAKER_COUPLING")) return;   // retired key: ignore silently
     if (!is_known(key)) rt_log("cfg: totk.ini line %d: unknown key '%s'", line, key);
     if (!*value) return;   // "key =" leaves the setting at its default
     for (int i = 0; i < n_entries; i++)

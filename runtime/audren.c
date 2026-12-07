@@ -73,6 +73,16 @@ static const uint8_t *take(Reader *in, uint32_t n, const char *what) {
     return p;
 }
 
+static void voice_reset_rh(ServerVoice *v) {
+    v->rh_seen = 0;
+    v->rh_vcm = 0;
+    v->rh_vcm_fresh = 0;
+    v->rh_vcm_mat = 0;
+    v->rh_vcm_sub = 0;
+    v->rh_vcm_exp_state = 0;
+    v->rh_vcm_exp_age = 0.0f;
+}
+
 static void voice_reset(ServerVoice *v) {
     memset(v->valid, 0, sizeof v->valid);
     memset(v->pending, 0, sizeof v->pending);
@@ -87,6 +97,19 @@ static void voice_reset(ServerVoice *v) {
     memset(&v->adpcm, 0, sizeof v->adpcm);
     memset(v->biquad_state, 0, sizeof v->biquad_state);
     v->cat = 0;
+    v->rh = 0;
+    v->rh_crc = 0;
+    v->rh_seen = 0;
+    v->rh_dev = 0;
+    v->rh_address = 0;
+    v->rh_extra = 0;
+    v->rh_vcm = 0;
+    v->rh_vcm_fresh = 0;
+    v->rh_vcm_mat = 0;
+    v->rh_vcm_sub = 0;
+    v->rh_vcm_near = 0.0f;
+    v->rh_vcm_exp_state = 0;
+    v->rh_vcm_exp_age = 0.0f;
 }
 
 static void update_voice(AudioRenderer *r, const AudrenVoiceIn *in) {
@@ -130,6 +153,13 @@ static void skip_empty(AudioRenderer *r, ServerVoice *v) {
         r->empty_played++;
         if (b->end_of_stream) {
             v->played = 0;
+            v->rh_seen = 0;
+            v->rh_vcm = 0;
+            v->rh_vcm_fresh = 0;
+            v->rh_vcm_mat = 0;
+            v->rh_vcm_sub = 0;
+            v->rh_vcm_exp_state = 0;
+            v->rh_vcm_exp_age = 0.0f;
             break;
         }
     }
@@ -154,6 +184,10 @@ static void voices_prepare(AudioRenderer *r) {
                 }
             }
             v->flush = 0;
+            if (!(v->valid[0] | v->valid[1] | v->valid[2] | v->valid[3])) {
+                v->played = 0;
+                voice_reset_rh(v);
+            }
         }
         if (v->state == SV_STOPPING) {   // every queued buffer counts as played; unsent ones are dropped
             for (int i = 0; i < 4; i++) {
@@ -169,19 +203,27 @@ static void voices_prepare(AudioRenderer *r) {
             v->played = 0;
             v->fraction = 0;
             v->loops_done = 0;
+            voice_reset_rh(v);
             v->state = SV_STOPPED;
             continue;
         }
         if (v->state == SV_STARTED) {
+            int was_playing = (v->valid[0] | v->valid[1] | v->valid[2] | v->valid[3]) != 0;
+            int activated = 0;
             for (int i = 0; i < 4; i++)
                 if (v->pending[i]) {
                     v->pending[i] = 0;
                     v->valid[i] = 1;
+                    activated = 1;
                     if ((unsigned)i == v->index) {
                         v->offset = 0;
                         v->loops_done = 0;
                     }
                 }
+            if (!was_playing && activated) {
+                v->played = 0;
+                voice_reset_rh(v);
+            }
             skip_empty(r, v);
         }
     }
@@ -342,6 +384,13 @@ static void advance_voice(AudioRenderer *r, ServerVoice *v) {
         v->index = (v->index + 1) & 3;
         if (b->end_of_stream) {
             v->played = 0;
+            v->rh_seen = 0;
+            v->rh_vcm = 0;
+            v->rh_vcm_fresh = 0;
+            v->rh_vcm_mat = 0;
+            v->rh_vcm_sub = 0;
+            v->rh_vcm_exp_state = 0;
+            v->rh_vcm_exp_age = 0.0f;
             break;
         }
         skip_empty(r, v);

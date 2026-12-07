@@ -147,8 +147,21 @@ typedef struct {
     float biquad_state[2][6][2];   // filter, channel: transposed direct-form II delays
     uint64_t cat_address, cat_extra;   // the wave buffer and coefficients voice_category (audio_mixer.c) last classified
     uint8_t cat;                       // their AUDIO_CAT_*, 0 until classified; voice_reset clears it
+    uint64_t rh_address, rh_extra;     // the wave buffer and coefficients voice_rh (audio_mixer.c) last classified
+    uint32_t rh_crc;                   // BWAV CRC32 for TOTK_RH_SND_LOG
+    uint8_t rh;                        // RENHDRUM_SND_*, 0 = NONE; voice_reset clears it
+    uint8_t rh_seen;                   // 1 once rh_address/rh_extra was looked up
+    uint8_t rh_dev;                    // RH_DEV_* for Zonai shield device triggers; voice_reset clears it
+    uint8_t rh_vcm;                    // AUDIO_VCM_* for combat/impact audio-driven VCM; voice_reset clears it
+    uint8_t rh_vcm_fresh;              // 1 on voice onset until consumed by audio_mixer_render
+    uint8_t rh_vcm_mat;                // AUDIO_MAT_* terrain material for Stage 2C locomotion/surf
+    uint8_t rh_vcm_sub;                // sub-hint (land weight 0..2, footstep L/R 0..2)
+    float rh_vcm_near;                 // proximity gain captured at voice_rh onset
+    uint8_t rh_vcm_exp_state;          // 0=unseen, 1=active blast window, 2=expired/echo tail
+    float rh_vcm_exp_age;              // seconds elapsed since explosion first armed on this voice
 } ServerVoice;
 enum { SV_STOPPED, SV_STARTED, SV_PAUSED, SV_STOPPING };
+enum { RH_DEV_NONE = 0, RH_DEV_FLAME, RH_DEV_CHARGE, RH_DEV_BLOOD_MOON };
 
 typedef struct AudioRenderer {
     AudrenParameter param;
@@ -182,6 +195,9 @@ void audio_mixer_update_effects(AudioRenderer *r);
 void audio_mixer_effect_result(AudioRenderer *r, int id, void *output, unsigned size);
 uint32_t audio_mixer_sink_written(AudioRenderer *r, int id);
 void audio_mixer_render(AudioRenderer *r, double seconds);   // after audio_voices_prepare, before voices advance
+void audio_mixer_rh_flush(void);
+uint64_t audio_mixer_blood_moon_ns(void);
+int audio_mixer_surf_telemetry(uint64_t now_ns, int *out_mat, int *out_edge, float *out_level);
 // Device pacing for the render thread at kern_now_ns `now`: 0 renders the next frame now, a positive value waits that
 // many ns (the ring is at its target), -1 leaves the pace to the render thread's timer (no device, renderer stopped,
 // device stalled).
