@@ -958,6 +958,7 @@ static int ds_fuse_aim_active;
 static uint32_t ds_fuse_attach_cd_ms;
 static int ds_was_nonplay;
 static int ds_triggers_engaged;
+static int ds_adaptive_was_on;
 static int ds_vanilla_muted;
 static int ds_trig_vib_muted;
 static int ds_surf_was_air;
@@ -1323,6 +1324,7 @@ static void ds_parts15_reset(void) {
     ds_last_cannon_fire_ns = 0;
     vcm_burst_kind = VCM_BURST_NONE;
     rh_vcm_burst_end(0);
+    ds_adaptive_was_on = 0;
     if (ds_triggers_engaged) {
         ds_triggers_engaged = 0;
         rh_trigger_preset_ex(0, RENHDRUM_TRIG_OFF, 0.0f, RH_TRIG_F_FORCE_OFF);
@@ -1334,8 +1336,10 @@ static void ds_parts15_reset(void) {
     }
 }
 
-static void ds_parts15_step_locked(uint64_t now_ns, int16_t raw_l2, int16_t raw_r2, int is_ds_active, int triggers_on) {
+static void ds_parts15_step_locked(uint64_t now_ns, int16_t raw_l2, int16_t raw_r2, int is_ds_active, int ds_triggers_avail) {
     int trig_vib_on = input_haptics_trigger_vib_on();
+    int adaptive_on = ds_triggers_avail && input_haptics_adaptive_triggers_on();
+    int trig_kicks_on = ds_triggers_avail && (adaptive_on || trig_vib_on);
     if (is_ds_active && !trig_vib_on) {
         rh_trigger_mute_tri(0, 250u);
         rh_trigger_mute_tri(1, 250u);
@@ -1380,7 +1384,8 @@ static void ds_parts15_step_locked(uint64_t now_ns, int16_t raw_l2, int16_t raw_
     ds_was_nonplay = nonplay;
     if (nonplay) gev = 0;
 
-    if (!is_ds_active || !triggers_on) {
+    if (!is_ds_active || !trig_kicks_on) {
+        ds_adaptive_was_on = 0;
         ds_surf_was_air = 0;
         ds_surf_mode_rough = 0;
         ds_surf_mode_ms = 0;
@@ -1487,13 +1492,39 @@ static void ds_parts15_step_locked(uint64_t now_ns, int16_t raw_l2, int16_t raw_
     float zr_lvl = 0.0f, zl_lvl = 0.0f;
     int zl_kick_expired = 0;
 
+    if (ds_adaptive_was_on && !adaptive_on) {
+        ds_bow_active = 0;
+        ds_bow_lvl = 0.0f;
+        ds_bow_recover_until_ms = 0;
+        ds_fuse_aim_active = 0;
+        ds_zl_guard_latched = 0;
+        ds_zl_guard_lvl = 0.0f;
+        ds_zl_guard_hp_max = -1;
+        ds_zl_impact_hold_until_ms = 0;
+        ds_surf_was_air = 0;
+        ds_surf_mode_rough = 0;
+        ds_surf_mode_ms = 0;
+        for (int s = 0; s < 2; s++) {
+            int in_p = ds_pulse_until_ms[s] && (int32_t)(ds_pulse_until_ms[s] - now_ms) > 0;
+            if (!in_p && ds_sent_id[s] != RENHDRUM_TRIG_OFF) {
+                ds_send_preset(s, RENHDRUM_TRIG_OFF, 0.0f, RH_TRIG_F_FORCE_OFF, now_ms);
+            }
+        }
+        if (trig_vib_on) {
+            rh_trigger_mute_tri(0, 0);
+            rh_trigger_mute_tri(1, 0);
+        }
+    }
+    ds_adaptive_was_on = adaptive_on;
+
     for (int s = 0; s < 2; s++) {
         if (ds_pulse_until_ms[s] && (int32_t)(ds_pulse_until_ms[s] - now_ms) <= 0) {
             uint8_t kind = ds_pulse_kind[s];
             ds_pulse_until_ms[s] = 0;
             ds_pulse_kind[s] = DS_PULSE_NONE;
             ds_sent_id[s] = 0xFF;
-            if (kind == DS_PULSE_SHATTER_OFF || kind == DS_PULSE_BOW_FIRE || kind == DS_PULSE_FUSE_ATTACH) {
+            if (kind == DS_PULSE_SHATTER_OFF || kind == DS_PULSE_BOW_FIRE || kind == DS_PULSE_FUSE_ATTACH ||
+                !adaptive_on) {
                 ds_send_preset(s, RENHDRUM_TRIG_OFF, 0.0f, RH_TRIG_F_FORCE_OFF, now_ms);
             } else if (kind == DS_PULSE_SHIELD_BLOCK) {
                 restore_force[s] = RH_TRIG_F_FORCE_OFF;
@@ -1501,6 +1532,7 @@ static void ds_parts15_step_locked(uint64_t now_ns, int16_t raw_l2, int16_t raw_
             } else if (kind == DS_PULSE_SURF_BUMP) {
                 restore_force[s] = RH_TRIG_F_FORCE_OFF;
             }
+            if (!adaptive_on && trig_vib_on) rh_trigger_mute_tri(s, 0);
         }
     }
 
@@ -1543,7 +1575,7 @@ static void ds_parts15_step_locked(uint64_t now_ns, int16_t raw_l2, int16_t raw_
         ds_bow_recover_until_ms = now_ms + 460u;
         for (int s = 0; s < 2; s++) {
             if (!(zr_route >> s & 1u)) continue;
-            rh_trigger_mute_tri(s, 300u);
+            if (adaptive_on || trig_vib_on) rh_trigger_mute_tri(s, adaptive_on ? 300u : 120u);
             ds_send_preset(s, RENHDRUM_TRIG_IMPACT_PULSE, full_lvl, RH_TRIG_F_FRESH, now_ms);
             ds_pulse_until_ms[s] = now_ms + 100u;
             ds_pulse_kind[s] = DS_PULSE_SHATTER_OFF;
@@ -1561,7 +1593,7 @@ static void ds_parts15_step_locked(uint64_t now_ns, int16_t raw_l2, int16_t raw_
         ds_zl_impact_hold_until_ms = 0;
         for (int s = 0; s < 2; s++) {
             if (!(zl_route >> s & 1u)) continue;
-            rh_trigger_mute_tri(s, 300u);
+            if (adaptive_on || trig_vib_on) rh_trigger_mute_tri(s, adaptive_on ? 300u : 120u);
             ds_send_preset(s, RENHDRUM_TRIG_IMPACT_PULSE, full_lvl, RH_TRIG_F_FRESH, now_ms);
             ds_pulse_until_ms[s] = now_ms + 100u;
             ds_pulse_kind[s] = DS_PULSE_SHATTER_OFF;
@@ -1573,7 +1605,7 @@ static void ds_parts15_step_locked(uint64_t now_ns, int16_t raw_l2, int16_t raw_
         float bump_lvl = fminf(1.0f, (0.55f + 0.45f * inten) * scale);
         for (int s = 0; s < 2; s++) {
             if (!(zl_route >> s & 1u) || ds_pulse_kind[s] == DS_PULSE_SHATTER_OFF) continue;
-            rh_trigger_mute_tri(s, 300u);
+            if (adaptive_on || trig_vib_on) rh_trigger_mute_tri(s, adaptive_on ? 300u : 120u);
             ds_send_preset(s, RENHDRUM_TRIG_IMPACT_PULSE, bump_lvl, RH_TRIG_F_FRESH, now_ms);
             ds_sent_id[s] = 0xFF;
             ds_pulse_until_ms[s] = now_ms + 95u;
@@ -1590,15 +1622,17 @@ static void ds_parts15_step_locked(uint64_t now_ns, int16_t raw_l2, int16_t raw_
         ds_parry_pulse_cd_ms = now_ms + 320u;
         ds_zl_impact_hold_until_ms = now_ms + 260u;
         ds_vcm_start_shield_impact_locked(zl_route == 2u ? 1 : 0, now_ns);
-        int blocking_now = can_use_shield_guard &&
-                           ((pstate & (INPUT_PLAYER_SHIELD_GUARD | INPUT_PLAYER_SHIELD_IMPACT |
-                                       INPUT_PLAYER_SHIELD_PARRY | INPUT_PLAYER_SHIELD_DRAWN)) != 0 ||
-                            (buttons & (1ull << B_ZL)) != 0);
+        int blocking_now = zl_route != 0 &&
+                           (!adaptive_on ||
+                            (can_use_shield_guard &&
+                             ((pstate & (INPUT_PLAYER_SHIELD_GUARD | INPUT_PLAYER_SHIELD_IMPACT |
+                                         INPUT_PLAYER_SHIELD_PARRY | INPUT_PLAYER_SHIELD_DRAWN)) != 0 ||
+                              (buttons & (1ull << B_ZL)) != 0)));
         if (blocking_now) {
             float block_lvl = fminf(1.0f, 0.55f * scale);
             for (int s = 0; s < 2; s++) {
                 if (!(zl_route >> s & 1u) || ds_pulse_kind[s] == DS_PULSE_SHATTER_OFF) continue;
-                rh_trigger_mute_tri(s, 300u);
+                if (adaptive_on || trig_vib_on) rh_trigger_mute_tri(s, adaptive_on ? 300u : 120u);
                 ds_send_preset(s, RENHDRUM_TRIG_IMPACT_PULSE, block_lvl, RH_TRIG_F_FRESH, now_ms);
                 ds_sent_id[s] = 0xFF;
                 ds_pulse_until_ms[s] = now_ms + 100u;
@@ -1610,8 +1644,10 @@ static void ds_parts15_step_locked(uint64_t now_ns, int16_t raw_l2, int16_t raw_
                        block_lvl, zl_travel, (buttons & (1ull << B_ZL)) != 0);
             }
         } else {
-            for (int s = 0; s < 2; s++) {
-                if (zl_route >> s & 1u) rh_trigger_mute_tri(s, 300u);
+            if (adaptive_on) {
+                for (int s = 0; s < 2; s++) {
+                    if (zl_route >> s & 1u) rh_trigger_mute_tri(s, 300u);
+                }
             }
             if (logged_shd_imp < 20) {
                 logged_shd_imp++;
@@ -1623,7 +1659,7 @@ static void ds_parts15_step_locked(uint64_t now_ns, int16_t raw_l2, int16_t raw_
         float c_lvl = fminf(1.0f, 1.00f * scale);
         for (int s = 0; s < 2; s++) {
             if (!(zl_route >> s & 1u) || ds_pulse_kind[s] == DS_PULSE_SHATTER_OFF) continue;
-            rh_trigger_mute_tri(s, 300u);
+            if (adaptive_on || trig_vib_on) rh_trigger_mute_tri(s, adaptive_on ? 300u : 120u);
             ds_send_preset(s, RENHDRUM_TRIG_IMPACT_PULSE, c_lvl, RH_TRIG_F_FRESH, now_ms);
             ds_sent_id[s] = 0xFF;
             ds_pulse_until_ms[s] = now_ms + 100u;
@@ -1644,7 +1680,7 @@ static void ds_parts15_step_locked(uint64_t now_ns, int16_t raw_l2, int16_t raw_
         }
     }
 
-    if (can_use_bow || in_bow_recovery) {
+    if (adaptive_on && (can_use_bow || in_bow_recovery)) {
         for (int s = 0; s < 2; s++) {
             if (zr_route >> s & 1u) rh_trigger_mute_tri(s, 250u);
         }
@@ -1661,7 +1697,7 @@ static void ds_parts15_step_locked(uint64_t now_ns, int16_t raw_l2, int16_t raw_
             float kick_lvl = fminf(1.0f, mult * scale);
             for (int s = 0; s < 2; s++) {
                 if (!(zr_route >> s & 1u) || ds_pulse_kind[s] == DS_PULSE_SHATTER_OFF) continue;
-                rh_trigger_mute_tri(s, 300u);
+                if (adaptive_on || trig_vib_on) rh_trigger_mute_tri(s, adaptive_on ? 300u : 120u);
                 ds_send_preset(s, RENHDRUM_TRIG_IMPACT_PULSE, kick_lvl, RH_TRIG_F_FORCE_OFF | RH_TRIG_F_FRESH, now_ms);
                 ds_sent_id[s] = RENHDRUM_TRIG_OFF;
                 ds_sent_lvl[s] = 0;
@@ -1690,7 +1726,7 @@ static void ds_parts15_step_locked(uint64_t now_ns, int16_t raw_l2, int16_t raw_
     }
 
     static int logged_zr_bow;
-    if (can_use_bow && !in_bow_recovery && !bow_fired_ev) {
+    if (adaptive_on && can_use_bow && !in_bow_recovery && !bow_fired_ev) {
         if (!ds_bow_active) {
             ds_bow_lvl = fminf(0.64f, 0.62f * scale);
             for (int s = 0; s < 2; s++) {
@@ -1719,13 +1755,13 @@ static void ds_parts15_step_locked(uint64_t now_ns, int16_t raw_l2, int16_t raw_
             }
             ds_bow_active = 0;
         }
-        if (ctx == INPUT_CAM_ULTRAHAND_OBJECT) {
+        if (adaptive_on && ctx == INPUT_CAM_ULTRAHAND_OBJECT) {
             zr_id = RENHDRUM_TRIG_TWO_STAGE;
             zr_lvl = 0.75f * full_lvl;
         }
     }
 
-    if (can_use_shield_guard) {
+    if (adaptive_on && can_use_shield_guard) {
         for (int s = 0; s < 2; s++) {
             if (zl_route >> s & 1u) rh_trigger_mute_tri(s, 250u);
         }
@@ -1742,8 +1778,10 @@ static void ds_parts15_step_locked(uint64_t now_ns, int16_t raw_l2, int16_t raw_
         int surf_air = (pstate & (INPUT_PLAYER_SURF_AIRBORNE | INPUT_PLAYER_AIRBORNE)) != 0;
         ds_zl_guard_latched = 0;
         ds_zl_impact_hold_until_ms = 0;
-        for (int s = 0; s < 2; s++) {
-            if (zl_route >> s & 1u) rh_trigger_mute_tri(s, 250u);
+        if (adaptive_on) {
+            for (int s = 0; s < 2; s++) {
+                if (zl_route >> s & 1u) rh_trigger_mute_tri(s, 250u);
+            }
         }
         if (surf_air) {
             ds_surf_was_air = 1;
@@ -1751,11 +1789,13 @@ static void ds_parts15_step_locked(uint64_t now_ns, int16_t raw_l2, int16_t raw_
             ds_surf_mode_ms = 0;
             zl_id = RENHDRUM_TRIG_OFF;
             zl_lvl = 0.0f;
-            for (int s = 0; s < 2; s++) {
-                if (!(zl_route >> s & 1u)) continue;
-                int s_in_pulse = ds_pulse_until_ms[s] && (int32_t)(ds_pulse_until_ms[s] - now_ms) > 0;
-                if (!s_in_pulse && ds_sent_id[s] != RENHDRUM_TRIG_OFF)
-                    ds_send_preset(s, RENHDRUM_TRIG_OFF, 0.0f, RH_TRIG_F_FORCE_OFF, now_ms);
+            if (adaptive_on) {
+                for (int s = 0; s < 2; s++) {
+                    if (!(zl_route >> s & 1u)) continue;
+                    int s_in_pulse = ds_pulse_until_ms[s] && (int32_t)(ds_pulse_until_ms[s] - now_ms) > 0;
+                    if (!s_in_pulse && ds_sent_id[s] != RENHDRUM_TRIG_OFF)
+                        ds_send_preset(s, RENHDRUM_TRIG_OFF, 0.0f, RH_TRIG_F_FORCE_OFF, now_ms);
+                }
             }
         } else {
             if (ds_surf_was_air) {
@@ -1763,40 +1803,42 @@ static void ds_parts15_step_locked(uint64_t now_ns, int16_t raw_l2, int16_t raw_
                 if (!(gev & INPUT_EVENT_SURF_COLLISION))
                     ds_vcm_start_surf_land_locked(zl_route == 2u ? 1 : 0, now_ns);
             }
-            float spd = gs.surf_speed;
-            float spd01 = fminf(1.0f, fmaxf(0.0f, (spd - 0.45f) / 11.0f));
-            float game_amp = rh_game_rumble_amp();
-            int surf_mat = AUDIO_MAT_DEFAULT, surf_edge = 0;
-            float surf_snd_lvl = 0.0f;
-            int surf_snd = audio_mixer_surf_telemetry(now_ns, &surf_mat, &surf_edge, &surf_snd_lvl);
-            if (!surf_snd && spd < 0.45f && game_amp < 0.02f) {
-                zl_id = RENHDRUM_TRIG_OFF;
-                zl_lvl = 0.0f;
-            } else {
-                int wear_recent = gs.surf_wear_ms && (uint32_t)(now_ms - gs.surf_wear_ms) < 2200u;
-                float mat_rough = surf_mat == AUDIO_MAT_HARD ? 0.55f : surf_mat == AUDIO_MAT_MED ? 0.22f :
-                                  surf_mat == AUDIO_MAT_WATER ? 0.15f : 0.0f;
-                float rough01 = fminf(1.0f, game_amp * 1.2f + (wear_recent ? 0.40f : 0.0f) +
-                                      mat_rough + (surf_edge ? 0.35f : 0.0f));
-                float slide_drive = fmaxf(spd01, surf_snd ? fminf(1.0f, surf_snd_lvl * 1.6f) : 0.0f);
-                int want_rough = ds_surf_mode_rough ? (rough01 >= 0.18f) : (rough01 >= 0.30f);
-                if (want_rough != ds_surf_mode_rough &&
-                    (!ds_surf_mode_ms || (uint32_t)(now_ms - ds_surf_mode_ms) >= 220u)) {
-                    ds_surf_mode_rough = want_rough;
-                    ds_surf_mode_ms = now_ms;
+            if (adaptive_on) {
+                float spd = gs.surf_speed;
+                float spd01 = fminf(1.0f, fmaxf(0.0f, (spd - 0.45f) / 11.0f));
+                float game_amp = rh_game_rumble_amp();
+                int surf_mat = AUDIO_MAT_DEFAULT, surf_edge = 0;
+                float surf_snd_lvl = 0.0f;
+                int surf_snd = audio_mixer_surf_telemetry(now_ns, &surf_mat, &surf_edge, &surf_snd_lvl);
+                if (!surf_snd && spd < 0.45f && game_amp < 0.02f) {
+                    zl_id = RENHDRUM_TRIG_OFF;
+                    zl_lvl = 0.0f;
+                } else {
+                    int wear_recent = gs.surf_wear_ms && (uint32_t)(now_ms - gs.surf_wear_ms) < 2200u;
+                    float mat_rough = surf_mat == AUDIO_MAT_HARD ? 0.55f : surf_mat == AUDIO_MAT_MED ? 0.22f :
+                                      surf_mat == AUDIO_MAT_WATER ? 0.15f : 0.0f;
+                    float rough01 = fminf(1.0f, game_amp * 1.2f + (wear_recent ? 0.40f : 0.0f) +
+                                          mat_rough + (surf_edge ? 0.35f : 0.0f));
+                    float slide_drive = fmaxf(spd01, surf_snd ? fminf(1.0f, surf_snd_lvl * 1.6f) : 0.0f);
+                    int want_rough = ds_surf_mode_rough ? (rough01 >= 0.18f) : (rough01 >= 0.30f);
+                    if (want_rough != ds_surf_mode_rough &&
+                        (!ds_surf_mode_ms || (uint32_t)(now_ms - ds_surf_mode_ms) >= 220u)) {
+                        ds_surf_mode_rough = want_rough;
+                        ds_surf_mode_ms = now_ms;
+                    }
+                    zl_id = ds_surf_mode_rough ? RENHDRUM_TRIG_ENGINE_ROUGH : RENHDRUM_TRIG_THROTTLE;
+                    float raw_lvl = ds_surf_mode_rough ? (0.16f + 0.20f * slide_drive + 0.14f * rough01)
+                                                       : (0.14f + 0.22f * slide_drive);
+                    float scaled_lvl = fminf(0.45f, fmaxf(0.12f, raw_lvl * scale));
+                    zl_lvl = floorf(scaled_lvl * 20.0f + 0.5f) * 0.05f;
                 }
-                zl_id = ds_surf_mode_rough ? RENHDRUM_TRIG_ENGINE_ROUGH : RENHDRUM_TRIG_THROTTLE;
-                float raw_lvl = ds_surf_mode_rough ? (0.16f + 0.20f * slide_drive + 0.14f * rough01)
-                                                   : (0.14f + 0.22f * slide_drive);
-                float scaled_lvl = fminf(0.45f, fmaxf(0.12f, raw_lvl * scale));
-                zl_lvl = floorf(scaled_lvl * 20.0f + 0.5f) * 0.05f;
             }
         }
-    } else if (can_use_shield_guard && shield_mode == SHIELD_FLAME) {
+    } else if (adaptive_on && can_use_shield_guard && shield_mode == SHIELD_FLAME) {
         ds_zl_guard_latched = 0;
         zl_id = RENHDRUM_TRIG_ENGINE_ROUGH;
         zl_lvl = 0.40f;
-    } else if (can_use_shield_guard) {
+    } else if (adaptive_on && can_use_shield_guard) {
         int32_t cur_max = gs.shield_hp_max;
         if (!ds_zl_guard_latched || cur_max != ds_zl_guard_hp_max) {
             float wf = cur_max > 0
@@ -1859,7 +1901,7 @@ static void ds_parts15_step_locked(uint64_t now_ns, int16_t raw_l2, int16_t raw_
         }
         for (int s = 0; s < 2; s++) {
             if (!(snap_route >> s & 1u) || ds_pulse_kind[s] == DS_PULSE_SHATTER_OFF) continue;
-            rh_trigger_mute_tri(s, 300u);
+            if (adaptive_on || trig_vib_on) rh_trigger_mute_tri(s, adaptive_on ? 300u : 120u);
             ds_send_preset(s, RENHDRUM_TRIG_IMPACT_PULSE, snap_lvl, RH_TRIG_F_FORCE_OFF | RH_TRIG_F_FRESH, now_ms);
             ds_sent_id[s] = RENHDRUM_TRIG_OFF;
             ds_sent_lvl[s] = 0;
@@ -1876,7 +1918,7 @@ static void ds_parts15_step_locked(uint64_t now_ns, int16_t raw_l2, int16_t raw_
     }
 
     int fuse_aim = (pstate & INPUT_PLAYER_FUSE_AIM) != 0 && !(gev & INPUT_EVENT_FUSE_ATTACH);
-    if (fuse_aim && fuse_aim_route != 0) {
+    if (adaptive_on && fuse_aim && fuse_aim_route != 0) {
         float fuse_lvl = fminf(1.0f, 0.55f * scale);
         for (int s = 0; s < 2; s++) {
             if (!(fuse_aim_route >> s & 1u)) continue;
@@ -1907,7 +1949,8 @@ static void ds_parts15_step_locked(uint64_t now_ns, int16_t raw_l2, int16_t raw_
         }
     }
 
-    if ((pstate & (INPUT_PLAYER_AIRBORNE | INPUT_PLAYER_GLIDING |
+    if (adaptive_on &&
+        (pstate & (INPUT_PLAYER_AIRBORNE | INPUT_PLAYER_GLIDING |
                    INPUT_PLAYER_FAST_DIVE | INPUT_PLAYER_SURF_AIRBORNE)) &&
         !((zr_route & 1u) && zr_id != RENHDRUM_TRIG_OFF) && !(fuse_aim && (fuse_aim_route & 1u))) {
         int l2_in_pulse = ds_pulse_until_ms[0] && (int32_t)(ds_pulse_until_ms[0] - now_ms) > 0;
@@ -2018,7 +2061,7 @@ static int pad_read(uint64_t *b, int32_t sl[2], int32_t sr[2]) {
         uint64_t now_ns = plat_now_ns();
         int ds_act = pad_is_dualsense(pad) && rh_is_active(pad);
         ds_parts15_step_locked(now_ns, trigger_seen[0], trigger_seen[1], ds_act,
-                               ds_act && rh_hd_triggers_on() && input_haptics_adaptive_triggers_on());
+                               ds_act && rh_hd_triggers_on());
     }
 #endif
     *b |= input_map_pad_buttons(pd, pad_layout_get());

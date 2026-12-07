@@ -235,6 +235,10 @@ int audio_cat_vcm_kind_from_name(const char *name) {
     static const char *const light_cut_verbs[] = {
         "Cut", "Slice", "Slash", "Break", "Destroy", "Hit",
     };
+    static const char *const bush_rustle_verbs[] = {
+        "Rustle", "Shake", "Touch", "Brush", "Sway", "Pass",
+        "Contact", "Collide", "Bump", "Dash", "Run", "Enter",
+    };
     static const char *const light_tokens[] = {
         "Grass", "Leaf", "Leaves", "Bush", "Plant", "Weed", "Flower", "Foliage",
         "Cloth", "Fabric", "Rope", "Web", "Twig", "Shrub", "Vine",
@@ -280,7 +284,7 @@ int audio_cat_vcm_kind_from_name(const char *name) {
         return AUDIO_VCM_SWING;
     }
 
-    // Light foliage / grass cuts (distinguished from heavy solid hits)
+    // Light foliage / grass cuts & bush rustles (distinguished from heavy solid hits)
     if (strncmp(name, "GrassCut", 8) == 0 ||
         strncmp(name, "CutGrass", 8) == 0 ||
         strncmp(name, "Obj_GrassCut", 12) == 0 ||
@@ -288,7 +292,10 @@ int audio_cat_vcm_kind_from_name(const char *name) {
         (strncmp(name, "Fol_", 4) == 0 && !ci_str_has(name, "Arrow") &&
          (ci_str_has(name, "Cut") || ci_str_has(name, "Grass") || ci_str_has(name, "Leaf") ||
           ci_str_has(name, "Bush") || ci_str_has(name, "Plant") || ci_str_has(name, "Shrub") ||
-          ci_str_has(name, "Vine") || ci_str_has(name, "Flower") || ci_str_has(name, "Foliage")))) {
+          ci_str_has(name, "Vine") || ci_str_has(name, "Flower") || ci_str_has(name, "Foliage") ||
+          ci_str_has(name, "Twig") || ci_str_has(name, "Branch") || ci_str_has(name, "Weed") ||
+          ci_str_has(name, "Fern") || ci_str_has(name, "Herb") || ci_str_has(name, "Reed") ||
+          ci_str_has(name, "Moss")))) {
         return AUDIO_VCM_HIT_LIGHT;
     }
     if (!is_melee_excluded &&
@@ -297,6 +304,15 @@ int audio_cat_vcm_kind_from_name(const char *name) {
          has_any_token(name, light_cut_verbs, sizeof light_cut_verbs / sizeof *light_cut_verbs)) &&
         has_any_token(name, light_tokens, sizeof light_tokens / sizeof *light_tokens) &&
         !has_any_token(name, solid_tokens, sizeof solid_tokens / sizeof *solid_tokens)) {
+        return AUDIO_VCM_HIT_LIGHT;
+    }
+    if (!is_melee_excluded && !ci_str_has(name, "_lp") && !ci_str_has(name, "Loop") &&
+        !has_any_token(name, solid_tokens, sizeof solid_tokens / sizeof *solid_tokens) &&
+        ((has_any_token(name, light_tokens, sizeof light_tokens / sizeof *light_tokens) &&
+          has_any_token(name, bush_rustle_verbs, sizeof bush_rustle_verbs / sizeof *bush_rustle_verbs)) ||
+         strncmp(name, "Plant_", 6) == 0 ||
+         strncmp(name, "Bush_", 5) == 0 ||
+         strncmp(name, "Shrub_", 6) == 0)) {
         return AUDIO_VCM_HIT_LIGHT;
     }
 
@@ -394,7 +410,8 @@ int audio_cat_vcm_kind_from_name(const char *name) {
             return AUDIO_VCM_UH_GRAB;
         }
         if (strncmp(name, "UltraHand_Grab_lp", 17) == 0 ||
-            strncmp(name, "UltraHand_Base_lp", 17) == 0) {
+            strncmp(name, "UltraHand_Base_lp", 17) == 0 ||
+            (strncmp(name, "ScraBuild_", 10) == 0 && (strstr(name, "_lp") || ci_str_has(name, "Loop")))) {
             return AUDIO_VCM_UH_HUM;
         }
         if (strncmp(name, "UltraHand_Cling", 15) == 0 ||
@@ -634,12 +651,19 @@ int audio_cat_vcm_gate(int kind, const char *name, int bow_recent, float near) {
     if (kind == AUDIO_VCM_HIT_LIGHT) {
         if (bow_recent && name &&
             (!strncmp(name, "PlantLeaf_", 10) ||
-             (!strncmp(name, "Fol_", 4) && !ci_str_has(name, "Arrow") &&
+             !strncmp(name, "Plant_", 6) ||
+             !strncmp(name, "Bush_", 5) ||
+             !strncmp(name, "Shrub_", 6) ||
+             (!ci_str_has(name, "Arrow") && !ci_str_has(name, "Bow") &&
+              !ci_str_has(name, "Env_") && !ci_str_has(name, "Wind_") &&
               (ci_str_has(name, "Grass") || ci_str_has(name, "Bush") ||
-               ci_str_has(name, "Leaf") || ci_str_has(name, "Plant") ||
-               ci_str_has(name, "Shrub") || ci_str_has(name, "Vine") ||
-               ci_str_has(name, "Foliage") || ci_str_has(name, "Weed") ||
-               ci_str_has(name, "Flower") || ci_str_has(name, "Fern"))))) {
+               ci_str_has(name, "Leaf") || ci_str_has(name, "Leaves") ||
+               ci_str_has(name, "Plant") || ci_str_has(name, "Shrub") ||
+               ci_str_has(name, "Vine") || ci_str_has(name, "Foliage") ||
+               ci_str_has(name, "Weed") || ci_str_has(name, "Flower") ||
+               ci_str_has(name, "Fern") || ci_str_has(name, "Twig") ||
+               ci_str_has(name, "Branch") || ci_str_has(name, "Herb") ||
+               ci_str_has(name, "Reed") || ci_str_has(name, "Moss"))))) {
             return 1;
         }
         return (bow_recent ? (near >= 0.12f) : (near >= RH_NEAR_GAIN)) ? 1 : 0;

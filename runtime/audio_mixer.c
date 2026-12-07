@@ -17,6 +17,7 @@
 // stopped and while the device takes nothing (a stall), the render thread keeps real time on its own timer; what piled
 // up meanwhile is skipped on the SDL thread once the device resumes (more than QUEUE_SLACK_MS above the target plus the
 // device's request), as MacNativeGames' audio_mixer.c trims its ring after a device stall.
+#include <ctype.h>
 #include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -387,7 +388,7 @@ typedef struct {
 
     /* Stage 2D: Ultrahand, Horse Riding, Paraglider, Freefall/Dive, Climbing, Purah Pad, Recall, Arrow Fuse */
     uint64_t uh_last_ns, horse_last_ns, horse_spur_ns, glide_pop_ns, climb_last_ns, climb_state_ns, climb_audio_ns, climb_detach_ns, pad_last_ns, real_air_ns;
-    uint64_t recall_tick_ns, arrow_fuse_ns, jump_last_ns, dash_last_ns, stamina_low_ns, ascend_last_ns, ascend_ended_ns, sprint_last_ns, uh_glue_last_ns, move_last_ns;
+    uint64_t recall_tick_ns, arrow_fuse_ns, jump_last_ns, dash_last_ns, stamina_low_ns, ascend_last_ns, ascend_ended_ns, sprint_last_ns, uh_glue_last_ns, uh_hum_hold_ns, move_last_ns;
     int horse_alt, climb_alt, climb_last_side, last_climb_mat, recall_alt, stamina_beat;
     int prev_gliding, prev_jumping, prev_sprinting, prev_climbing, prev_climb_dash, ascend_active;
     float uh_hum_env, glide_wind_env, glide_gust_env, glide_pan_bias, glide_phase, ascend_phase;
@@ -526,6 +527,7 @@ static void combat_vcm_reset(void) {
     g_combat_vcm.ascend_ended_ns = 0;
     g_combat_vcm.sprint_last_ns = 0;
     g_combat_vcm.uh_glue_last_ns = 0;
+    g_combat_vcm.uh_hum_hold_ns = 0;
     g_combat_vcm.move_last_ns = 0;
     g_combat_vcm.ascend_phase = 0.0f;
     g_combat_vcm.glide_wind_live = 0;
@@ -709,7 +711,6 @@ static void combat_vcm_trigger_2d(int kind, int mat, int sub, float near, float 
         if (s->uh_last_ns != 0 && now_ns >= s->uh_last_ns && now_ns - s->uh_last_ns < cd) return;
         s->uh_last_ns = now_ns;
         s->uh_glue_last_ns = now_ns;
-        if (s->uh_hum_sub == 0) s->uh_hum_env *= 0.20f;
         int is_detach = (sub == 1);
         float amp = is_fuse ? near_scale * (0.80f + 0.45f * rboost) : near_scale * (0.82f + 0.45f * rboost);
         float dur = is_detach ? 0.038f : (is_fuse ? 0.044f : 0.046f);
@@ -1157,14 +1158,21 @@ static void combat_vcm_trigger(int kind, int mat, int bypass_swing_merge, float 
             (s->imp_kind == AUDIO_VCM_HIT || s->imp_kind == AUDIO_VCM_BREAK || s->imp_kind == AUDIO_VCM_GUARD)) {
             return;
         }
-        combat_vcm_set_env(s, AUDIO_VCM_HIT_LIGHT, 0.050f,
-                           0.22f * scale, 162.0f, 118.0f, 0.024f,
-                           0.52f * scale, 390.0f, 250.0f, 0.022f,
-                           l_bal, r_bal);
+        if (bypass_swing_merge == 2) {
+            float b_scale = vcm_clampf(0.68f + 0.36f * near, 0.68f, 1.05f);
+            combat_vcm_set_env(s, AUDIO_VCM_HIT_LIGHT, 0.058f,
+                               0.28f * b_scale, 140.0f, 96.0f, 0.026f,
+                               0.56f * b_scale, 385.0f, 235.0f, 0.024f,
+                               l_bal, r_bal);
+        } else {
+            combat_vcm_set_env(s, AUDIO_VCM_HIT_LIGHT, 0.050f,
+                               0.22f * scale, 162.0f, 118.0f, 0.024f,
+                               0.52f * scale, 390.0f, 250.0f, 0.022f,
+                               l_bal, r_bal);
+        }
         s->foliage_guard_ns = now_ns;
         s->imp_last_ns[AUDIO_VCM_HIT_LIGHT] = now_ns;
         s->hit_last_ns = now_ns;
-        if (s->uh_hum_sub == 0) s->uh_hum_env *= 0.25f;
     } else if (kind == AUDIO_VCM_HIT) {
         uint64_t cd = bypass_swing_merge ? 45000000ull : 60000000ull;
         if (now_ns >= s->imp_last_ns[AUDIO_VCM_HIT] && now_ns - s->imp_last_ns[AUDIO_VCM_HIT] < cd) return;
@@ -1196,7 +1204,6 @@ static void combat_vcm_trigger(int kind, int mat, int bypass_swing_merge, float 
         }
         s->imp_last_ns[AUDIO_VCM_HIT] = now_ns;
         s->hit_last_ns = now_ns;
-        if (s->uh_hum_sub == 0) s->uh_hum_env *= 0.25f;
     } else if (kind == AUDIO_VCM_GUARD || kind == AUDIO_VCM_BREAK) {
         uint64_t cd = (kind == AUDIO_VCM_GUARD) ? 50000000ull : 70000000ull;
         if (now_ns >= s->imp_last_ns[kind] && now_ns - s->imp_last_ns[kind] < cd) return;
@@ -1205,7 +1212,6 @@ static void combat_vcm_trigger(int kind, int mat, int bypass_swing_merge, float 
         s->swing_pending = 0;
         s->swing_hit_merged = 1;
         s->hit_last_ns = now_ns;
-        if (s->uh_hum_sub == 0) s->uh_hum_env *= 0.25f;
         if (kind == AUDIO_VCM_GUARD) {
             float scale = vcm_clampf(0.62f + 0.38f * near, 0.62f, 1.0f);
             combat_vcm_set_env(s, AUDIO_VCM_GUARD, 0.075f,
@@ -1248,7 +1254,8 @@ static void combat_vcm_step(int rh_on, float dt, float sr, const float exp_pcm[2
                             float arrow_fuse_frame_lvl, int arrow_fuse_frame_sub, int player_bow_aiming,
                             float climb_slip_frame_lvl, int player_climbing,
                             float dive_frame_lvl, int player_gliding, int freefall_air,
-                            int player_fast_dive, float fall_speed, uint32_t air_fall_ms, int ascend_sup) {
+                            int player_fast_dive, float fall_speed, uint32_t air_fall_ms, int ascend_sup,
+                            int player_fuse_aim) {
     CombatVcmSynth *s = &g_combat_vcm;
     int rh_sup = input_haptics_suppressed();
     int ascend_running = !ascend_sup &&
@@ -1446,22 +1453,33 @@ static void combat_vcm_step(int rh_on, float dt, float sr, const float exp_pcm[2
                 ascend_now_ns - s->ascend_last_ns >= 180000000ull)) {
         s->ascend_active = 0;
     }
+    if (!s->ascend_active && !ascend_locked && uh_hum_frame_lvl > 0.001f && uh_hum_frame_sub == 0) {
+        s->uh_hum_hold_ns = ascend_now_ns;
+    }
+    int uh_hold_alive = !s->ascend_active && !ascend_locked && uh_hum_frame_sub == 0 &&
+                        (player_fuse_aim ||
+                         (s->uh_hum_hold_ns != 0 && ascend_now_ns >= s->uh_hum_hold_ns &&
+                          ascend_now_ns - s->uh_hum_hold_ns < 95000000ull));
     float uh_tgt = (ascend_locked && uh_hum_frame_sub == 1)
         ? 0.0f
         : (uh_hum_frame_sub == 1 ? vcm_clampf(uh_hum_frame_lvl * 9.0f, 0.0f, 1.0f)
                                  : vcm_clampf(uh_hum_frame_lvl * 4.5f, 0.0f, 1.0f));
+    if (uh_tgt <= 0.001f && uh_hold_alive) {
+        uh_tgt = player_fuse_aim ? 0.24f : fmaxf(s->uh_hum_env * 0.85f, 0.14f);
+    }
     if (s->ascend_active) {
         s->uh_hum_sub = 1;
     } else if (uh_tgt > 0.001f) {
-        s->uh_hum_sub = uh_hum_frame_sub;
+        s->uh_hum_sub = (uh_hum_frame_lvl > 0.001f) ? uh_hum_frame_sub : 0;
     }
     float uh_alpha = (s->uh_hum_sub == 1 || uh_hum_frame_sub == 1)
         ? (uh_tgt > s->uh_hum_env ? 0.42f : 0.38f)
-        : (uh_tgt > s->uh_hum_env ? 0.38f : 0.22f);
+        : (uh_tgt > s->uh_hum_env ? 0.38f : 0.09f);
     s->uh_hum_env += uh_alpha * (uh_tgt - s->uh_hum_env);
     s->uh_hum_live = (s->uh_hum_env > 0.012f) ? 1 : 0;
     if (!s->uh_hum_live) {
         s->uh_hum_sub = 0;
+        s->uh_hum_hold_ns = 0;
         if (uh_tgt <= 0.001f) s->ascend_active = 0;
     }
     if (s->ascend_active && s->uh_hum_live) {
@@ -1572,22 +1590,49 @@ static void combat_vcm_step(int rh_on, float dt, float sr, const float exp_pcm[2
         if (s->imp_t >= s->imp_dur) s->imp_active = 0;
     }
 
+    float bed_l = 0.0f, bed_h = 0.0f, bed_fl = 108.0f, bed_fh = 240.0f;
+    if (have_uh_hum && s->uh_hum_sub == 0) {
+        float g = s->uh_hum_env;
+        int glue_or_hit_recent = (have_loco && s->loco_kind == AUDIO_VCM_UH_GLUE) ||
+            (s->uh_glue_last_ns != 0 && ascend_now_ns >= s->uh_glue_last_ns &&
+             ascend_now_ns - s->uh_glue_last_ns < 150000000ull) ||
+            (s->hit_last_ns != 0 && ascend_now_ns >= s->hit_last_ns &&
+             ascend_now_ns - s->hit_last_ns < 150000000ull) ||
+            (s->imp_last_ns[AUDIO_VCM_BREAK] != 0 && ascend_now_ns >= s->imp_last_ns[AUDIO_VCM_BREAK] &&
+             ascend_now_ns - s->imp_last_ns[AUDIO_VCM_BREAK] < 150000000ull);
+        float uh_duck = glue_or_hit_recent ? 0.55f : 1.0f;
+        bed_fl = 108.0f + 42.0f * g;
+        bed_fh = 240.0f + 115.0f * g;
+        bed_l = (0.008f + 0.022f * g) * imp_gate * uh_duck;
+        bed_h = (0.011f + 0.032f * g) * imp_gate * uh_duck;
+    }
+
     float l_al = 0.0f, r_al = 0.0f, l_ah = 0.0f, r_ah = 0.0f;
     float fl = 80.0f, fh = 240.0f;
     if (have_exp || have_imp) {
-        /* Tier 1 (Stage 2B Combat) takes priority; still advance loco timer cleanly if running. */
+        /* Tier 1 (Stage 2B Combat) takes priority; still layer subtle Fuse/UH bed and fuse_bond when not exploding. */
+        float f_al = 0.0f, f_fl = 130.0f, f_ah = 0.0f, f_fh = 340.0f;
         if (s->loco_active) {
+            if (!have_exp && s->loco_kind == AUDIO_VCM_UH_GLUE && s->loco_sub == 2) {
+                float u = s->loco_dur > 0.0f ? vcm_clampf(s->loco_t / s->loco_dur, 0.0f, 1.0f) : 1.0f;
+                f_fl = s->loco_fl0 + (s->loco_fl1 - s->loco_fl0) * u;
+                f_al = s->loco_al0 * expf(-s->loco_t / s->loco_tau_l);
+                f_fh = s->loco_fh0 + (s->loco_fh1 - s->loco_fh0) * u;
+                f_ah = s->loco_ah0 * expf(-s->loco_t / s->loco_tau_h);
+            }
             s->loco_t += dt;
             if (s->loco_t >= s->loco_dur) s->loco_active = 0;
         }
-        l_al = e_l0 + i_al * s->imp_l;
-        r_al = e_l1 + i_al * s->imp_r;
-        l_ah = e_h0 + i_ah * s->imp_l;
-        r_ah = e_h1 + i_ah * s->imp_r;
-        float sum_l = e_l_avg + i_al;
-        float sum_h = e_h_avg + i_ah;
-        fl = sum_l > 1e-5f ? (exp_fl * e_l_avg + i_fl * i_al) / sum_l : 80.0f;
-        fh = sum_h > 1e-5f ? (exp_fh * e_h_avg + i_fh * i_ah) / sum_h : 240.0f;
+        float b_l = !have_exp ? bed_l : 0.0f;
+        float b_h = !have_exp ? bed_h : 0.0f;
+        l_al = fminf(1.0f, e_l0 + i_al * s->imp_l + b_l + f_al * s->loco_l);
+        r_al = fminf(1.0f, e_l1 + i_al * s->imp_r + b_l + f_al * s->loco_r);
+        l_ah = fminf(1.0f, e_h0 + i_ah * s->imp_l + b_h + f_ah * s->loco_l);
+        r_ah = fminf(1.0f, e_h1 + i_ah * s->imp_r + b_h + f_ah * s->loco_r);
+        float sum_l = e_l_avg + i_al + b_l + f_al;
+        float sum_h = e_h_avg + i_ah + b_h + f_ah;
+        fl = sum_l > 1e-5f ? (exp_fl * e_l_avg + i_fl * i_al + bed_fl * b_l + f_fl * f_al) / sum_l : 80.0f;
+        fh = sum_h > 1e-5f ? (exp_fh * e_h_avg + i_fh * i_ah + bed_fh * b_h + f_fh * f_ah) / sum_h : 240.0f;
     } else if (have_surf || have_loco || have_uh_hum || have_glide_wind || have_fall || have_arrow_fuse || have_climb_slip) {
         /* Tier 2 (Stage 2C/2D Traversal & Ability: Shield Surf, Footsteps, Horse, Glide, Freefall/Dive, Climb, Ultrahand) */
         float sl = 0.0f, sh = 0.0f, sfl = 80.0f, sfh = 240.0f;
@@ -1620,18 +1665,10 @@ static void combat_vcm_step(int rh_on, float dt, float sr, const float exp_pcm[2
                 ul = (0.020f + 0.190f * g) * wave * fade;
                 uh = (0.025f + 0.235f * g) * (1.10f - 0.10f * wave) * fade;
             } else {
-                int glue_or_hit_recent = (have_loco && s->loco_kind == AUDIO_VCM_UH_GLUE) ||
-                    (s->uh_glue_last_ns != 0 && ascend_now_ns >= s->uh_glue_last_ns &&
-                     ascend_now_ns - s->uh_glue_last_ns < 150000000ull) ||
-                    (s->hit_last_ns != 0 && ascend_now_ns >= s->hit_last_ns &&
-                     ascend_now_ns - s->hit_last_ns < 150000000ull) ||
-                    (s->imp_last_ns[AUDIO_VCM_BREAK] != 0 && ascend_now_ns >= s->imp_last_ns[AUDIO_VCM_BREAK] &&
-                     ascend_now_ns - s->imp_last_ns[AUDIO_VCM_BREAK] < 150000000ull);
-                float uh_duck = glue_or_hit_recent ? 0.0f : 1.0f;
-                ufl = 108.0f + 42.0f * g;
-                ufh = 240.0f + 115.0f * g;
-                ul = (0.008f + 0.024f * g) * imp_gate * uh_duck;
-                uh = (0.011f + 0.036f * g) * imp_gate * uh_duck;
+                ufl = bed_fl;
+                ufh = bed_fh;
+                ul = bed_l;
+                uh = bed_h;
             }
             float cl_m = 0.5f * (cl_l + cl_r), ch_m = 0.5f * (ch_l + ch_r);
             cfl = (cl_m + ul) > 1e-5f ? (cfl * cl_m + ufl * ul) / (cl_m + ul) : ufl;
@@ -1753,8 +1790,10 @@ static void combat_vcm_step(int rh_on, float dt, float sr, const float exp_pcm[2
         combat_vcm_log_stage2c("rain", AUDIO_VCM_RAIN, AUDIO_MAT_WATER, s->rain_env, l_ah, r_ah);
     }
 
-    int vcm_mode = (have_exp || loco_is_bypass || have_arrow_fuse) ? RH_AUDIO_VCM_BLEND
-                                                 : (imp_is_hit ? RH_AUDIO_VCM_REPLACE : RH_AUDIO_VCM_YIELD);
+    int vcm_mode = (have_exp || loco_is_bypass || have_arrow_fuse ||
+                    (have_imp && have_uh_hum && s->uh_hum_sub == 0))
+        ? RH_AUDIO_VCM_BLEND
+        : (imp_is_hit ? RH_AUDIO_VCM_REPLACE : RH_AUDIO_VCM_YIELD);
     rh_audio_vcm_set_ex(l_al, fl, l_ah, fh, r_al, fl, r_ah, fh, vcm_mode);
     s->vcm_pushed = 1;
 }
@@ -2697,6 +2736,19 @@ static int rh_effective_audio_route(int cls) {
     return RENHDRUM_ROUTE_MAIN | RENHDRUM_ROUTE_PAD;
 }
 
+static int name_has_ci(const char *haystack, const char *needle) {
+    size_t nlen = strlen(needle);
+    for (; *haystack; haystack++) {
+        size_t i = 0;
+        while (i < nlen && haystack[i] &&
+               tolower((unsigned char)haystack[i]) == tolower((unsigned char)needle[i])) {
+            i++;
+        }
+        if (i == nlen) return 1;
+    }
+    return 0;
+}
+
 static int voice_rh(AudioRenderer *r, const Mixer *m, ServerVoice *v, int cc, uint64_t now_ns) {
     uint64_t addr = v->buffers[v->index].address, extra = v->in.extra_address;
     if (v->rh_seen && v->rh_address == addr && v->rh_extra == extra) return v->rh;
@@ -2845,13 +2897,31 @@ static int voice_rh(AudioRenderer *r, const Mixer *m, ServerVoice *v, int cc, ui
         int slick = (strstr(name, "Ice") || strstr(name, "Wet")) ? 0x80 : 0;
         vcm_sub = slick | lad | lvl | jump | (is_explicit_climb ? 0x04 : 0) | side;
     } else if (vcm_kind == AUDIO_VCM_HIT_LIGHT && name[0]) {
-        vcm_sub = (!strncmp(name, "PlantLeaf_", 10) ||
-                   (!strncmp(name, "Fol_", 4) &&
-                    (strstr(name, "Grass") || strstr(name, "Bush") || strstr(name, "Leaf") ||
-                     strstr(name, "Plant") || strstr(name, "Shrub") || strstr(name, "Vine") ||
-                     strstr(name, "Foliage") || strstr(name, "Weed") || strstr(name, "Flower") ||
-                     strstr(name, "Fern"))))
-                      ? 1 : 0;
+        int is_fol_cut = (!strncmp(name, "PlantLeaf_", 10) ||
+                          !strncmp(name, "GrassCut", 8) || !strncmp(name, "CutGrass", 8) ||
+                          !strncmp(name, "Obj_GrassCut", 12) ||
+                          (!strncmp(name, "Fol_", 4) &&
+                           (name_has_ci(name, "Grass") || name_has_ci(name, "Bush") || name_has_ci(name, "Leaf") ||
+                            name_has_ci(name, "Plant") || name_has_ci(name, "Shrub") || name_has_ci(name, "Vine") ||
+                            name_has_ci(name, "Foliage") || name_has_ci(name, "Weed") || name_has_ci(name, "Flower") ||
+                            name_has_ci(name, "Fern") || name_has_ci(name, "Twig") || name_has_ci(name, "Branch") ||
+                            name_has_ci(name, "Herb") || name_has_ci(name, "Reed") || name_has_ci(name, "Moss"))));
+        int is_bush_rustle = (!strncmp(name, "Plant_", 6) || !strncmp(name, "Bush_", 5) ||
+                              !strncmp(name, "Shrub_", 6) ||
+                              ((name_has_ci(name, "Bush") || name_has_ci(name, "Shrub") ||
+                                name_has_ci(name, "Plant") || name_has_ci(name, "Grass") ||
+                                name_has_ci(name, "Leaf") || name_has_ci(name, "Leaves") ||
+                                name_has_ci(name, "Foliage") || name_has_ci(name, "Vine") ||
+                                name_has_ci(name, "Twig") || name_has_ci(name, "Branch") ||
+                                name_has_ci(name, "Fern") || name_has_ci(name, "Weed") ||
+                                name_has_ci(name, "Flower")) &&
+                               (name_has_ci(name, "Rustle") || name_has_ci(name, "Shake") ||
+                                name_has_ci(name, "Touch") || name_has_ci(name, "Brush") ||
+                                name_has_ci(name, "Sway") || name_has_ci(name, "Pass") ||
+                                name_has_ci(name, "Contact") || name_has_ci(name, "Collide") ||
+                                name_has_ci(name, "Bump") || name_has_ci(name, "Dash") ||
+                                name_has_ci(name, "Run") || name_has_ci(name, "Enter"))));
+        vcm_sub = is_bush_rustle ? 2 : is_fol_cut ? 1 : 0;
     }
     int is_2c_cont = (vcm_kind == AUDIO_VCM_SURF_FAST || vcm_kind == AUDIO_VCM_SURF_EDGE ||
                       vcm_kind == AUDIO_VCM_RAIN || vcm_kind == AUDIO_VCM_UH_HUM ||
@@ -2863,6 +2933,8 @@ static int voice_rh(AudioRenderer *r, const Mixer *m, ServerVoice *v, int cc, ui
               now_ns - g_combat_vcm.move_last_ns < 650000000ull) ||
              (g_combat_vcm.sprint_last_ns != 0 && now_ns >= g_combat_vcm.sprint_last_ns &&
               now_ns - g_combat_vcm.sprint_last_ns < 650000000ull) ||
+             (g_combat_vcm.dash_last_ns != 0 && now_ns >= g_combat_vcm.dash_last_ns &&
+              now_ns - g_combat_vcm.dash_last_ns < 550000000ull) ||
              (g_combat_vcm.swing_last_ns != 0 && now_ns >= g_combat_vcm.swing_last_ns &&
               now_ns - g_combat_vcm.swing_last_ns < 650000000ull));
         int vcm_bow_recent = melee_ctx ? 1 : (bow_recent ? 1
@@ -2980,7 +3052,7 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
     int surf_frame_edge = 0, surf_frame_mat = AUDIO_MAT_DEFAULT;
     int surf_active = 0, surf_air = 0, player_sprinting = 0, player_swimming = 0, player_landing = 0;
     int player_riding = 0, player_gliding = 0, player_climbing = 0, player_climb_dash = 0, player_ladder = 0, player_fast_dive = 0;
-    int player_air_bow = 0, player_jumping = 0, player_bow_aiming = 0, player_low_stamina = 0;
+    int player_air_bow = 0, player_jumping = 0, player_bow_aiming = 0, player_low_stamina = 0, player_fuse_aim = 0;
     float surf_speed = 0.0f, fall_speed = 0.0f, glide_phys_gust = 0.0f;
     uint32_t air_fall_ms = 0;
     int rh_suppressed = 0, ascend_sup = 0, freefall_air = 0;
@@ -3012,6 +3084,7 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
                                          INPUT_PLAYER_BOW_CHARGING | INPUT_PLAYER_BOW_HAND |
                                          INPUT_PLAYER_AIRBORNE_BOW)) != 0;
         player_low_stamina = gs.low_stamina != 0;
+        player_fuse_aim = (gs.flags & INPUT_PLAYER_FUSE_AIM) != 0;
         surf_speed = gs.surf_speed;
         fall_speed = gs.fall_speed;
         air_fall_ms = gs.air_fall_ms;
@@ -3332,8 +3405,20 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
                     float rms = (float)sqrt(e_tot / (double)(frames * cc));
                     float zcr = frames > 1 ? (float)zc_cnt / (float)(frames - 1) : 0.0f;
                     int is_adj_foliage = (v->rh_vcm == AUDIO_VCM_HIT_LIGHT && v->rh_vcm_sub == 1);
-                    float pre_thr = is_adj_foliage ? 0.0006f : (v->rh_vcm == AUDIO_VCM_LAND) ? 0.0015f : 0.003f;
-                    uint64_t pre_cap = (uint64_t)frames * (is_adj_foliage ? 10ull : (v->rh_vcm == AUDIO_VCM_LAND ? 8ull : 4ull));
+                    int is_bush_sprint = (v->rh_vcm == AUDIO_VCM_HIT_LIGHT && v->rh_vcm_sub == 2);
+                    int sprint_or_dash_ctx = player_sprinting ||
+                                             (g_combat_vcm.sprint_last_ns != 0 && rh_now_ns >= g_combat_vcm.sprint_last_ns &&
+                                              rh_now_ns - g_combat_vcm.sprint_last_ns < 550000000ull) ||
+                                             (g_combat_vcm.dash_last_ns != 0 && rh_now_ns >= g_combat_vcm.dash_last_ns &&
+                                              rh_now_ns - g_combat_vcm.dash_last_ns < 550000000ull) ||
+                                             (g_combat_vcm.swing_last_ns != 0 && rh_now_ns >= g_combat_vcm.swing_last_ns &&
+                                              rh_now_ns - g_combat_vcm.swing_last_ns < 450000000ull);
+                    int bush_sprint_bypass = is_bush_sprint && sprint_or_dash_ctx;
+                    int foliage_bypass = 0;
+                    float pre_thr = (is_adj_foliage || bush_sprint_bypass) ? 0.0006f
+                                  : (v->rh_vcm == AUDIO_VCM_LAND) ? 0.0015f : 0.003f;
+                    uint64_t pre_cap = (uint64_t)frames * ((is_adj_foliage || bush_sprint_bypass) ? 10ull
+                                                         : (v->rh_vcm == AUDIO_VCM_LAND ? 8ull : 4ull));
                     int is_combat_deferred = (v->rh_vcm == AUDIO_VCM_HIT || v->rh_vcm == AUDIO_VCM_HIT_LIGHT ||
                                               v->rh_vcm == AUDIO_VCM_BREAK || v->rh_vcm == AUDIO_VCM_SWING);
                     int foliage_move_ctx = (player_moving || player_sprinting || player_weapon_drawn ||
@@ -3341,8 +3426,11 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
                                              rh_now_ns - g_combat_vcm.move_last_ns < 650000000ull) ||
                                             (g_combat_vcm.sprint_last_ns != 0 && rh_now_ns >= g_combat_vcm.sprint_last_ns &&
                                              rh_now_ns - g_combat_vcm.sprint_last_ns < 650000000ull) ||
+                                            (g_combat_vcm.dash_last_ns != 0 && rh_now_ns >= g_combat_vcm.dash_last_ns &&
+                                             rh_now_ns - g_combat_vcm.dash_last_ns < 550000000ull) ||
                                             (g_combat_vcm.swing_last_ns != 0 && rh_now_ns >= g_combat_vcm.swing_last_ns &&
                                              rh_now_ns - g_combat_vcm.swing_last_ns < 650000000ull));
+                    foliage_bypass = (is_adj_foliage && foliage_move_ctx) || bush_sprint_bypass;
                     float live_near_all = voice_near_gain(r, m, v, cc);
                     if (live_near_all > v->rh_vcm_near) v->rh_vcm_near = live_near_all;
                     int immediate_2d = (v->rh_vcm == AUDIO_VCM_UH_GRAB || v->rh_vcm == AUDIO_VCM_UH_GLUE ||
@@ -3350,8 +3438,10 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
                                         v->rh_vcm == AUDIO_VCM_CLIMB_GRAB || v->rh_vcm == AUDIO_VCM_PAD_TOGGLE ||
                                         v->rh_vcm == AUDIO_VCM_ARROW_FUSE || v->rh_vcm == AUDIO_VCM_STAMINA_LOW ||
                                         climb_reroute);
-                    if (is_combat_deferred && !(is_adj_foliage && foliage_move_ctx) &&
-                        v->rh_vcm_near < 0.05f && v->played < pre_cap) {
+                    if (is_bush_sprint && !sprint_or_dash_ctx) {
+                        v->rh_vcm_fresh = 0;
+                    } else if (is_combat_deferred && !foliage_bypass &&
+                               v->rh_vcm_near < 0.05f && v->played < pre_cap) {
                         /* Wait briefly for spatial mix gain to ramp in before gating/triggering. */
                     } else if ((v->rh_vcm == AUDIO_VCM_HIT_LIGHT || (vcm_is_loco && !is_water_loco && !immediate_2d)) &&
                                rms < pre_thr && v->played < pre_cap) {
@@ -3406,7 +3496,7 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
                                     v->rh_vcm_exp_age = 0.0f;
                                 }
                             }
-                        } else if ((is_adj_foliage && foliage_move_ctx)
+                        } else if (foliage_bypass
                                        ? (rms >= 0.0004f || pk >= 0.002f)
                                        : (!(is_combat_deferred &&
                                             !audio_cat_vcm_gate(v->rh_vcm, NULL,
@@ -3424,7 +3514,9 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
                                 }
                             }
                             float pcm_scale = vcm_clampf(rms * 8.0f + pk * 1.8f, 0.24f, 0.88f);
-                            float hit_near = (is_adj_foliage && v->rh_vcm_near < pcm_scale) ? pcm_scale : v->rh_vcm_near;
+                            float hit_near = ((is_adj_foliage || bush_sprint_bypass) && v->rh_vcm_near < pcm_scale)
+                                                 ? pcm_scale
+                                                 : v->rh_vcm_near;
                             int eff_mat = v->rh_vcm_mat;
                             if (v->rh_vcm == AUDIO_VCM_HIT_LIGHT) {
                                 eff_mat = AUDIO_MAT_SOFT;
@@ -3433,7 +3525,8 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
                                 eff_mat = (zcr >= 0.085f) ? AUDIO_MAT_HARD
                                         : (zcr <= 0.040f) ? AUDIO_MAT_MED : AUDIO_MAT_DEFAULT;
                             }
-                            combat_vcm_trigger(v->rh_vcm, eff_mat, fresh == 2, hit_near, rms, l_bal, r_bal,
+                            int trig_hint = bush_sprint_bypass ? 2 : (fresh == 2 ? 1 : 0);
+                            combat_vcm_trigger(v->rh_vcm, eff_mat, trig_hint, hit_near, rms, l_bal, r_bal,
                                                rh_now_ns, v->rh_crc);
                         }
                     }
@@ -3682,7 +3775,7 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
                     glide_gust_lvl, glide_pan_frame, arrow_fuse_frame_lvl, arrow_fuse_frame_sub,
                     player_bow_aiming, climb_slip_frame_lvl, player_climbing,
                     dive_frame_lvl, player_gliding, freefall_air,
-                    player_fast_dive, fall_speed, air_fall_ms, ascend_sup);
+                    player_fast_dive, fall_speed, air_fall_ms, ascend_sup, player_fuse_aim);
 #endif
     /* submixes: deepest first, so every mix is complete before it is folded into its destination */
     int order[256], n = 0, depth[256];

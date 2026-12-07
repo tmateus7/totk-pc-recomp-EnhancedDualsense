@@ -498,6 +498,22 @@ int main(void) {
     assert(audio_cat_vcm_gate(AUDIO_VCM_CLIMB_GRAB, NULL, 0, 0.05f) == 1);
     assert(audio_cat_vcm_gate(AUDIO_VCM_CLIMB_GRAB, NULL, 0, 0.04f) == 0);
 
+    /* Fuse loop & bush-sprint foliage checks */
+    assert(audio_cat_vcm_kind_from_name("ScraBuild_Base_lp") == AUDIO_VCM_UH_HUM);
+    assert(audio_cat_vcm_kind_from_name("ScraBuild_Loop") == AUDIO_VCM_UH_HUM);
+    assert(audio_cat_vcm_kind_from_name("Obj_Plant_Bush_Shake") == AUDIO_VCM_HIT_LIGHT);
+    assert(audio_cat_vcm_kind_from_name("Bush_Rustle") == AUDIO_VCM_HIT_LIGHT);
+    assert(audio_cat_vcm_kind_from_name("Plant_Touch") == AUDIO_VCM_HIT_LIGHT);
+    assert(audio_cat_vcm_kind_from_name("Fol_Pl_Bush_Move") == AUDIO_VCM_HIT_LIGHT);
+    assert(audio_cat_vcm_gate(AUDIO_VCM_HIT_LIGHT, "Obj_Plant_Bush_Shake", 1, 0.0f) == 1);
+    assert(audio_cat_vcm_gate(AUDIO_VCM_HIT_LIGHT, "Bush_Rustle", 1, 0.0f) == 1);
+    assert(audio_cat_vcm_gate(AUDIO_VCM_HIT_LIGHT, "Plant_Touch", 1, 0.0f) == 1);
+    assert(audio_cat_vcm_gate(AUDIO_VCM_HIT_LIGHT, "Fol_Pl_Bush_Move", 1, 0.0f) == 1);
+    assert(audio_cat_vcm_kind_from_name("Env_Wind_Grass") == AUDIO_VCM_NONE);
+    assert(audio_cat_vcm_kind_from_name("Wind_Bush_Loop") == AUDIO_VCM_NONE);
+    assert(audio_cat_vcm_kind_from_name("Arrow_Hit_Bush") == AUDIO_VCM_HIT);
+    assert(audio_cat_vcm_kind_from_name("Mt_Grass_Pl_MoveFast00") == AUDIO_VCM_STEP_FAST);
+
     puts("audio_cat_check: passed");
     return 0;
 }
