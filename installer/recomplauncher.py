@@ -1,5 +1,5 @@
 """RecompLauncher's setup step: python -m installer.recomplauncher --launcher-prepare [--base=FILE] [--update=FILE]
-                                                                   [--keys=FILE] [--firmware=DIR] [--dlss] [--fsr]
+                                                                   [--keys=FILE] [--firmware=DIR] [--dlss] [--fsr] [--renhdrum]
 
 RecompLauncher (recomplauncher.com) unpacks a release into its game folder, reads recomplauncher.json at the top of it
 and runs this module once per release, with no window and nothing to answer (docs/installer.md, "RecompLauncher"). It
@@ -35,7 +35,7 @@ PROGRESS_EVERY = 1.0   # seconds between two progress lines of one phase
 # Rough share of a first install's time per step, measured on a 12-core PC: the compile and the shader preparation
 # dominate. A step the plan skips counts as done.
 WEIGHTS = {'check': 2, 'kit': 1, 'fonts': 1, 'extract': 20, 'lift': 12, 'compile': 30, 'prepare': 28,
-           'pc_prompts': 2, 'shapes': 2, 'dlss': 1, 'fsr': 1, 'cleanup': 1}
+           'pc_prompts': 2, 'shapes': 2, 'dlss': 1, 'fsr': 1, 'renhdrum': 1, 'cleanup': 1}
 
 # The setup's input names (the `input` parameter of its check errors) -> the input ids in recomplauncher.json
 INPUT_IDS = {'base': 'game', 'update': 'update', 'keys': 'keys'}
@@ -155,7 +155,7 @@ def setup_command(args, root, dest):
     lang = game_language(dest)
     if lang:
         command += ['--lang', lang]
-    command += [flag for flag in ('--dlss', '--fsr') if getattr(args, flag[2:])]
+    command += [flag for flag in ('--dlss', '--fsr', '--renhdrum') if getattr(args, flag[2:], False)]
     return command
 
 
@@ -201,6 +201,7 @@ def main(argv=None):
     ap.add_argument('--firmware', help='Switch firmware folder, for Chinese and Korean text')
     ap.add_argument('--dlss', action='store_true', help="download NVIDIA's DLSS library")
     ap.add_argument('--fsr', action='store_true', help="download AMD's FSR 4 libraries")
+    ap.add_argument('--renhdrum', action='store_true', help='download RenHDrum HD Rumble (renhdrum.dll)')
     args = ap.parse_args(argv)
     sys.stdout.reconfigure(encoding='utf-8')   # the launcher reads UTF-8; a Windows console code page would not be
     return prepare(args)

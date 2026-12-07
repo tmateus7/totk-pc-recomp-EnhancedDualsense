@@ -1980,6 +1980,73 @@ class Fsr(Step):
         return {'installed': FSR_VERSION}
 
 
+# ---- 8b. RenHDrum HD Rumble
+
+# Native HD Rumble & DualSense HD Haptics+ DLL (renhdrum.dll) loaded dynamically beside totk.exe (runtime/renhdrum_recomp_bridge.c).
+# The setup does not ship it: with --renhdrum on Windows it downloads RenHDrum from GitHub at a pinned release tag and
+# checks its SHA-256. The game runs without it and falls back to built-in two-motor rumble.
+RENHDRUM_DLL = 'renhdrum.dll'
+RENHDRUM_VERSION = '0.7.2'
+RENHDRUM_URL = f'https://github.com/trzz1214/RenHDrum/releases/download/v{RENHDRUM_VERSION}/{RENHDRUM_DLL}'
+RENHDRUM_SIZE = 994304
+RENHDRUM_SHA256 = '07fc2ca91172016d467016a556bd40fe50c6a884dd3ac03801180534a037c63d'
+RENHDRUM_LICENSE = 'https://github.com/trzz1214/RenHDrum/blob/main/LICENSE-MIT'
+
+
+class Renhdrum(Step):
+    """With --renhdrum on Windows: renhdrum.dll next to totk.exe. A DLL the player put there (another version) is kept.
+    A failed download warns and is tried again on the next run; the game runs without it."""
+
+    id = 'renhdrum'
+
+    def key(self, ctx):
+        if not getattr(ctx.options, 'renhdrum', False):
+            return fingerprint('renhdrum-1', 'off')
+        return fingerprint('renhdrum-1', RENHDRUM_VERSION, RENHDRUM_SHA256)
+
+    def current(self, ctx, record):
+        if record.get('failed'):
+            return False
+        if record.get('skipped') == 'not_windows':
+            return os.name != 'nt'
+        if record.get('installed') or record.get('kept'):
+            return (ctx.dest / RENHDRUM_DLL).is_file()
+        return True
+
+    def run(self, ctx):
+        if not getattr(ctx.options, 'renhdrum', False):
+            return {}
+        if os.name != 'nt':
+            return {'skipped': 'not_windows'}
+        rep, target = ctx.reporter, ctx.dest / RENHDRUM_DLL
+        if target.is_file():
+            if file_sha256(target) == RENHDRUM_SHA256:
+                return {'installed': RENHDRUM_VERSION}
+            rep.warning('warn.renhdrum_kept', path=str(target))
+            return {'kept': True}
+        part = ctx.temp / (RENHDRUM_DLL + '.part')
+        rep.progress('renhdrum', 'download', 0, RENHDRUM_SIZE, 'bytes', force=True)
+        rep.log(f'renhdrum: {RENHDRUM_URL} (license {RENHDRUM_LICENSE})')
+        try:
+            part.parent.mkdir(parents=True, exist_ok=True)
+            h, done = hashlib.sha256(), 0
+            with urllib.request.urlopen(RENHDRUM_URL, timeout=60) as r, open(part, 'wb') as f:
+                while block := r.read(1 << 20):
+                    f.write(block)
+                    h.update(block)
+                    done += len(block)
+                    rep.progress('renhdrum', 'download', min(done, RENHDRUM_SIZE), RENHDRUM_SIZE, 'bytes')
+            if done != RENHDRUM_SIZE or h.hexdigest() != RENHDRUM_SHA256:
+                raise OSError(f'{done} bytes, SHA-256 {h.hexdigest()[:16]}, not the expected file')
+            replace_file(part, target)
+            remove(part)
+        except (OSError, http.client.HTTPException) as e:
+            remove(part)
+            rep.warning('warn.renhdrum_download_failed', url=RENHDRUM_URL, detail=str(e)[:300])
+            return {'failed': True}
+        return {'installed': RENHDRUM_VERSION}
+
+
 # ---- 9. clean up
 
 class Cleanup(Step):
@@ -2063,4 +2130,4 @@ def romfs_problem(romfs, expected):
 
 def all_steps():
     return [Check(), Kit(), Fonts(), Extract(), Lift(), Compile(), Prepare(), PcPrompts(), Shapes(), Dlss(), Fsr(),
-            Cleanup()]
+            Renhdrum(), Cleanup()]

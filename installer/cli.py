@@ -1,5 +1,5 @@
 """Command line: python -m installer --base FILE --update FILE --keys FILE --lang CODE --dest DIR [--firmware DIR]
-                                     [--root DIR] [--temp DIR] [--verify] [--dlss] [--fsr]
+                                     [--root DIR] [--temp DIR] [--verify] [--dlss] [--fsr] [--renhdrum]
 
 A first install needs every option. --firmware names the Switch firmware folder (an unpacked firmware or an emulator's
 Contents/registered); the setup extracts the system shared fonts from it when the language is Chinese, Korean or
@@ -11,7 +11,9 @@ line, 3 cancelled (Ctrl+C or Ctrl+Break).
 --dlss downloads NVIDIA's DLSS library (nvngx_dlss.dll) from NVIDIA's DLSS SDK repository into the install folder on
 Windows with an NVIDIA RTX GPU (steps.py, Dlss). --fsr downloads AMD's FSR loader and upscaler
 (amd_fidelityfx_loader_vk.dll, amd_fidelityfx_upscaler_vk.dll) from AMD's FSR SDK repository into the install folder on
-Windows, for scene_upscaler = fsr4; the libraries decide which GPUs get FSR 4 (steps.py, Fsr).
+Windows, for scene_upscaler = fsr4; the libraries decide which GPUs get FSR 4 (steps.py, Fsr). --renhdrum downloads
+RenHDrum (renhdrum.dll) from GitHub into the install folder on Windows for HD Rumble and DualSense HD Haptics+
+(steps.py, Renhdrum).
 """
 import argparse
 import signal
@@ -55,6 +57,8 @@ def main(argv=None):
                                                       'to the game, for dlaa and the DLSS modes')
     ap.add_argument('--fsr', action='store_true', help="download AMD's FSR loader and upscaler DLLs (AMD FSR SDK "
                                                      'license) next to the game, for scene_upscaler = fsr4')
+    ap.add_argument('--renhdrum', action='store_true', help='download RenHDrum (renhdrum.dll, MIT/Apache-2.0) next to '
+                                                          'the game, for HD Rumble and DualSense HD Haptics+')
     args = ap.parse_args(argv)
 
     # The window cancels with Ctrl+Break to the installer's process group (CREATE_NEW_PROCESS_GROUP), which also reaches

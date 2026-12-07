@@ -223,5 +223,11 @@
  "lang.ru": "ロシア語",
  "lang.ko": "韓国語",
  "lang.zh-Hans": "中国語 (簡体字)",
- "lang.zh-Hant": "中国語 (繁体字)"
+ "lang.zh-Hant": "中国語 (繁体字)",
+ "step.renhdrum": "Downloading RenHDrum HD Rumble",
+ "phase.renhdrum.download": "Downloading renhdrum.dll from GitHub",
+ "warn.renhdrum_kept": "A RenHDrum library is already in the install folder ({path}); the setup keeps it.",
+ "warn.renhdrum_download_failed": "RenHDrum HD Rumble could not be downloaded from {url}: {detail}. The game falls back to standard rumble; the next setup run tries again.",
+ "ui.renhdrum": "Download RenHDrum HD Rumble (renhdrum.dll) for DualSense and Switch Pro controllers",
+ "ui.renhdrum_help": "From RenHDrum on GitHub (github.com/trzz1214/RenHDrum, MIT/Apache-2.0). Enables DualSense HD Haptics+, adaptive triggers, controller speaker audio, and Switch Pro HD Rumble; without it the game falls back to standard rumble."
 }

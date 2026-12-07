@@ -1442,7 +1442,7 @@ class FontsTest(unittest.TestCase):
     def test_all_steps_order(self):
         self.assertEqual([s.id for s in steps.all_steps()],
                          ['check', 'kit', 'fonts', 'extract', 'lift', 'compile', 'prepare', 'pc_prompts', 'shapes', 'dlss',
-                          'fsr', 'cleanup'])
+                          'fsr', 'renhdrum', 'cleanup'])
 
     def test_extracts_into_the_install_folder(self):
         self.fake_tool()
@@ -1758,6 +1758,86 @@ class DlssTest(unittest.TestCase):
         self.ctx.host = {'devices': [{'name': 'AMD Radeon RX 7800 XT', 'api': [1, 3, 0], 'type': 2}]}
         self.assertEqual(steps.Dlss().run(self.ctx), {'skipped': 'no_rtx'})
         self.assertEqual(self.warnings(), [])
+
+
+@unittest.skipUnless(steps.os.name == 'nt', 'RenHDrum is Windows-only')
+class RenhdrumTest(unittest.TestCase):
+    """The RenHDrum step: off without --renhdrum, keeps a player's library, verifies the download."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.dest, self.temp = base / 'dest', base / 'temp'
+        self.dest.mkdir()
+        self.src = base / 'renhdrum.dll'
+        self.src.write_bytes(b'renh' * 1000)
+        self.saved = steps.RENHDRUM_URL, steps.RENHDRUM_SIZE, steps.RENHDRUM_SHA256
+        steps.RENHDRUM_URL = self.src.as_uri()
+        steps.RENHDRUM_SIZE, steps.RENHDRUM_SHA256 = 4000, steps.file_sha256(self.src)
+        self.out = io.StringIO()
+        self.ctx = SimpleNamespace(dest=self.dest, temp=self.temp, reporter=Reporter(out=self.out),
+                                   options=SimpleNamespace(renhdrum=True))
+
+    def tearDown(self):
+        steps.RENHDRUM_URL, steps.RENHDRUM_SIZE, steps.RENHDRUM_SHA256 = self.saved
+        self.ctx.reporter.close()
+        self.tmp.cleanup()
+
+    def warnings(self):
+        return [json.loads(line)['id'] for line in self.out.getvalue().splitlines()
+                if line.startswith('{') and json.loads(line)['type'] == 'warning']
+
+    def plan_record(self, record):
+        state = {'format': 1, 'release': 'old', 'inputs': {}, 'steps': {
+            'renhdrum': {'key': steps.Renhdrum().key(self.ctx), 'release': 'old', **record}}}
+        ctx = runner.Context(SimpleNamespace(release='same'), self.dest, self.ctx.temp,
+                             Reporter(out=io.StringIO()), self.ctx.options, state=state)
+        ctx.steps = [steps.Renhdrum()]
+        ctx.plan()
+        return ctx
+
+    def test_off_download_bad_hash_network_error_and_keep(self):
+        self.ctx.options.renhdrum = False
+        self.assertEqual(steps.Renhdrum().run(self.ctx), {})
+        self.assertFalse((self.dest / 'renhdrum.dll').exists())
+        self.assertNotEqual(steps.Renhdrum().key(self.ctx),
+                            steps.Renhdrum().key(SimpleNamespace(options=SimpleNamespace(renhdrum=True))))
+
+        self.ctx.options.renhdrum = True
+        rec = steps.Renhdrum().run(self.ctx)
+        self.assertEqual(rec, {'installed': steps.RENHDRUM_VERSION})
+        self.assertEqual((self.dest / 'renhdrum.dll').read_bytes(), self.src.read_bytes())
+        self.assertEqual(self.warnings(), [])
+        self.assertTrue(steps.Renhdrum().current(self.ctx, rec))
+        (self.dest / 'renhdrum.dll').unlink()
+        self.assertFalse(steps.Renhdrum().current(self.ctx, rec))
+
+        steps.RENHDRUM_SHA256 = '0' * 64
+        rec = steps.Renhdrum().run(self.ctx)
+        self.assertEqual(rec, {'failed': True})
+        self.assertFalse((self.dest / 'renhdrum.dll').exists())
+        self.assertEqual(self.warnings(), ['warn.renhdrum_download_failed'])
+        self.assertFalse(steps.Renhdrum().current(self.ctx, rec))
+
+        self.out.seek(0)
+        self.out.truncate()
+        steps.RENHDRUM_URL = 'file:///does-not-exist/renhdrum.dll'
+        with mock.patch('urllib.request.urlopen', side_effect=OSError('no network')):
+            self.assertEqual(steps.Renhdrum().run(self.ctx), {'failed': True})
+        self.assertFalse((self.dest / 'renhdrum.dll').exists())
+        self.assertEqual(self.warnings(), ['warn.renhdrum_download_failed'])
+
+        self.out.seek(0)
+        self.out.truncate()
+        (self.dest / 'renhdrum.dll').write_bytes(b'newer')
+        self.assertEqual(steps.Renhdrum().run(self.ctx), {'kept': True})
+        self.assertEqual((self.dest / 'renhdrum.dll').read_bytes(), b'newer')
+        self.assertEqual(self.warnings(), ['warn.renhdrum_kept'])
+
+    def test_disabled_step_stays_current_without_a_library(self):
+        self.ctx.options.renhdrum = False
+        ctx = self.plan_record({})
+        self.assertFalse(ctx.runs['renhdrum'])
 
 
 class HostProbeTest(unittest.TestCase):
