@@ -157,7 +157,7 @@
  "ui.dlss_help": "Do DLSS SDK da NVIDIA no GitHub, sob a licença NVIDIA RTX SDK (github.com/NVIDIA/DLSS). Sem ele as opções dlaa e DLSS não fazem nada.",
  "ui.fsr": "Baixar o AMD FSR 4 (bibliotecas do FSR SDK da AMD) para placas de vídeo AMD Radeon",
  "ui.fsr_help": "Do FSR SDK da AMD no GitHub, sob a licença do AMD FSR SDK (github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK). Elas fazem a opção AMD FSR 4 do upscaler da cena 3D funcionar nas placas Radeon para as quais as bibliotecas da AMD oferecem o FSR 4; sem elas essa opção não faz nada. Vem marcada quando o computador tem uma placa de vídeo AMD.",
- "ui.renhdrum": "Baixar o RenHDrum HD Rumble (renhdrum.dll) para DualSense e Switch Pro",
+ "ui.renhdrum": "Baixar o RenHDrum HD Rumble (renhdrum.dll)",
  "ui.renhdrum_help": "Do RenHDrum no GitHub (github.com/trzz1214/RenHDrum, MIT/Apache-2.0). Ativa HD Haptics+, gatilhos adaptáveis, alto-falante do controle no DualSense e HD Rumble no Switch Pro; sem ele o jogo usa a vibração padrão.",
  "ui.compressed_help": "Arquivos compactados NSZ e XCZ funcionam do jeito que estão: a instalação os descompacta sozinha (para isso, até os dados do jogo serem extraídos, ela precisa de tanto espaço livre quanto ocupam os arquivos descompactados).",
  "ui.section_files": "Arquivos do jogo",
