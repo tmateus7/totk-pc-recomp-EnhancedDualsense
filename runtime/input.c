@@ -2208,6 +2208,7 @@ int input_pad_stick_percent(double pct[2]) {
 static uint64_t g_buttons_last;   // the merged buttons of the last poll (input_buttons_last)
 static int g_ability_wheel_active;
 static uint64_t g_ability_wheel_open_ns, g_ability_wheel_rel_ns;
+static uint32_t g_ability_wheel_step_seq, g_ability_wheel_confirm_seq;
 
 static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
     uint64_t b = 0;
@@ -2330,6 +2331,7 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
     __atomic_store_n(&g_buttons_last, b, __ATOMIC_RELAXED);
     {
         static int wheel_prev;
+        static int wheel_sector = -1;
         int l_held = (b & (1ull << B_L)) != 0;
         int sc = l_held ? menu_cursor_shortcut() : 0;
         int wheel_now = l_held && sc != 0 && !menu_is_open() && !g_block &&
@@ -2337,9 +2339,41 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
         if (wheel_now && !wheel_prev) {
             __atomic_store_n(&g_ability_wheel_open_ns, kern_now_ns(), __ATOMIC_RELEASE);
             __atomic_store_n(&g_ability_wheel_active, 1, __ATOMIC_RELEASE);
+            wheel_sector = -1;
         } else if (!wheel_now && wheel_prev) {
             __atomic_store_n(&g_ability_wheel_rel_ns, kern_now_ns(), __ATOMIC_RELEASE);
             __atomic_store_n(&g_ability_wheel_active, 0, __ATOMIC_RELEASE);
+            if (!menu_is_open() && !g_block && !menu_cursor_dialogue() && !movie_playing()) {
+                __atomic_fetch_add(&g_ability_wheel_confirm_seq, 1u, __ATOMIC_RELEASE);
+            }
+            wheel_sector = -1;
+        }
+        if (wheel_now) {
+            float rx = (float)sr[0] / (float)STICK_MAX;
+            float ry = (float)sr[1] / (float)STICK_MAX;
+            float mag = sqrtf(rx * rx + ry * ry);
+            if (mag < 0.25f) {
+                wheel_sector = -1;
+            } else if (mag >= 0.42f) {
+                const float two_pi = 6.2831853f;
+                const float sec_w = two_pi / 8.0f;
+                float ang = atan2f(ry, rx);
+                if (ang < 0.0f) ang += two_pi;
+                int cand = (int)((ang + 0.5f * sec_w) / sec_w) & 7;
+                int accept = (wheel_sector < 0);
+                if (!accept && cand != wheel_sector) {
+                    /* Angular hysteresis (~6 deg) to prevent chatter on sector boundaries. */
+                    float prev_c = (float)wheel_sector * sec_w;
+                    float diff = ang - prev_c;
+                    if (diff > 3.14159265f) diff -= two_pi;
+                    if (diff < -3.14159265f) diff += two_pi;
+                    if (fabsf(diff) > (0.5f * sec_w + 0.105f)) accept = 1;
+                }
+                if (accept) {
+                    wheel_sector = cand;
+                    __atomic_fetch_add(&g_ability_wheel_step_seq, 1u, __ATOMIC_RELEASE);
+                }
+            }
         }
         wheel_prev = wheel_now;
     }
@@ -2615,6 +2649,14 @@ int input_ability_wheel_state(void) {
 
 uint64_t input_ability_wheel_open_ns(void) {
     return __atomic_load_n(&g_ability_wheel_open_ns, __ATOMIC_ACQUIRE);
+}
+
+uint32_t input_ability_wheel_step_seq(void) {
+    return __atomic_load_n(&g_ability_wheel_step_seq, __ATOMIC_ACQUIRE);
+}
+
+uint32_t input_ability_wheel_confirm_seq(void) {
+    return __atomic_load_n(&g_ability_wheel_confirm_seq, __ATOMIC_ACQUIRE);
 }
 
 float input_audio_vcm_gain(void) {

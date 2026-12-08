@@ -250,6 +250,9 @@ int input_haptics_ui_allowed(void);
 int input_ability_wheel_state(void);
 // Timestamp (kern_now_ns) when the L Ability Wheel was opened. Any thread.
 uint64_t input_ability_wheel_open_ns(void);
+// Monotonic counters incremented on each L Ability Wheel sector step and on selection confirmation. Any thread.
+uint32_t input_ability_wheel_step_seq(void);
+uint32_t input_ability_wheel_confirm_seq(void);
 // Combined 0..1 gain for audio-driven VCM (0 during cutscenes/Vanilla/active Switch HD Rumble, smooth release after).
 float input_audio_vcm_gain(void);
 // Shut down input and release controllers cleanly before plat_exit (ExitProcess skips atexit). Idempotent.
