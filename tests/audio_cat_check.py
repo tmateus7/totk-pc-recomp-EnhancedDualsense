@@ -514,6 +514,23 @@ int main(void) {
     assert(audio_cat_vcm_kind_from_name("Arrow_Hit_Bush") == AUDIO_VCM_HIT);
     assert(audio_cat_vcm_kind_from_name("Mt_Grass_Pl_MoveFast00") == AUDIO_VCM_STEP_FAST);
 
+    /* Nearby/unmounted horse hoofbeats & L Ability Wheel UI sounds */
+    assert(audio_cat_vcm_kind_from_name("Mt_Grass_Hrs_MoveFast_Front00") == AUDIO_VCM_HORSE_STEP);
+    assert(audio_cat_vcm_kind_from_name("Mt_Stone_HrsWld_MoveNormal_Rear00") == AUDIO_VCM_HORSE_STEP);
+    assert(audio_cat_vcm_kind_from_name("Mt_Dirt_Horse_LandMiddle_Front00") == AUDIO_VCM_HORSE_STEP);
+    assert(audio_cat_vcm_kind_from_name("Sys_Shortcut_Open_00") == AUDIO_VCM_ABILITY_WHEEL);
+    assert(audio_cat_vcm_kind_from_name("Sys_Shortcut_CursolMove_00") == AUDIO_VCM_ABILITY_WHEEL);
+    assert(audio_cat_vcm_kind_from_name("Sys_Shortcut_Decide_00") == AUDIO_VCM_ABILITY_WHEEL);
+    assert(audio_cat_vcm_kind_from_name("Sys_Shortcut_Close_00") == AUDIO_VCM_ABILITY_WHEEL);
+    assert(audio_cat_vcm_kind_from_name("Sys_AbilityWheel_Hover_00") == AUDIO_VCM_ABILITY_WHEEL);
+    assert(audio_cat_vcm_kind_from_name("AbilityWheel_Select_00") == AUDIO_VCM_ABILITY_WHEEL);
+    assert(audio_cat_vcm_kind_from_name("AbilityWheel_Confirm_00") == AUDIO_VCM_ABILITY_WHEEL);
+    assert(audio_cat_vcm_kind_from_name("Sys_RingMenu_Cursor_00") == AUDIO_VCM_ABILITY_WHEEL);
+    assert(audio_cat_vcm_kind_from_name("Sys_Menu_Decide_00") == AUDIO_VCM_NONE);
+    assert(audio_cat_vcm_kind_from_name("Sys_Pause_Open_00") == AUDIO_VCM_NONE);
+    assert(audio_cat_vcm_kind_from_name("Sys_Shortcut_Weapon_Open") == AUDIO_VCM_NONE);
+    assert(audio_cat_vcm_gate(AUDIO_VCM_ABILITY_WHEEL, NULL, 0, 0.0f) == 1);
+
     puts("audio_cat_check: passed");
     return 0;
 }

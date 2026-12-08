@@ -2577,6 +2577,15 @@ int input_haptics_ascend_suppressed(void) {
     return 0;
 }
 
+int input_haptics_ui_allowed(void) {
+    if (!input_haptics_extended()) return 0;
+    if (menu_is_open() || g_block != 0 || quicksave_busy() || freecam_state() == FREECAM_MOVE ||
+        menu_cursor_dialogue() || movie_playing()) {
+        return 0;
+    }
+    return 1;
+}
+
 float input_audio_vcm_gain(void) {
     if (input_haptics_suppressed()) return 0.0f;
 #ifdef _WIN32

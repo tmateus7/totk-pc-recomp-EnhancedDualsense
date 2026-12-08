@@ -387,12 +387,12 @@ typedef struct {
     int rain_live;
 
     /* Stage 2D: Ultrahand, Horse Riding, Paraglider, Freefall/Dive, Climbing, Purah Pad, Recall, Arrow Fuse */
-    uint64_t uh_last_ns, horse_last_ns, horse_spur_ns, glide_pop_ns, climb_last_ns, climb_state_ns, climb_audio_ns, climb_detach_ns, pad_last_ns, real_air_ns;
+    uint64_t uh_last_ns, horse_last_ns, horse_mount_ns, horse_spur_ns, glide_pop_ns, climb_last_ns, climb_state_ns, climb_audio_ns, climb_detach_ns, pad_last_ns, wheel_last_ns, real_air_ns;
     uint64_t recall_tick_ns, arrow_fuse_ns, jump_last_ns, dash_last_ns, stamina_low_ns, ascend_last_ns, ascend_ended_ns, sprint_last_ns, uh_glue_last_ns, uh_hum_hold_ns, move_last_ns;
     int horse_alt, climb_alt, climb_last_side, last_climb_mat, recall_alt, stamina_beat;
     int prev_gliding, prev_jumping, prev_sprinting, prev_climbing, prev_climb_dash, ascend_active;
     float uh_hum_env, glide_wind_env, glide_gust_env, glide_pan_bias, glide_phase, ascend_phase;
-    float dive_env, fall_phase, recall_base_ema;
+    float dive_env, fall_phase, recall_base_ema, horse_mount_near, horse_last_score;
     float arrow_fuse_env, arrow_fuse_phase, climb_slip_env, climb_slip_phase;
     int uh_hum_live, uh_hum_sub, glide_wind_live, fall_live, arrow_fuse_sub, arrow_fuse_live, climb_slip_live;
 
@@ -451,6 +451,7 @@ static const char *vcm_kind_name(int kind) {
     case AUDIO_VCM_RECALL_TICK: return "RECALL_TICK";
     case AUDIO_VCM_ARROW_FUSE: return "ARROW_FUSE";
     case AUDIO_VCM_STAMINA_LOW: return "STAMINA_LOW";
+    case AUDIO_VCM_ABILITY_WHEEL: return "ABILITY_WHEEL";
     default: return "NONE";
     }
 }
@@ -644,10 +645,30 @@ static void combat_vcm_log_stage2d(const char *tag, int kind, int mat, float lev
     }
 }
 
-static void combat_vcm_trigger_2d(int kind, int mat, int sub, float near, float rms, uint64_t now_ns) {
+/* Shared acoustic volume/proximity scaling: progressive loudness & spatial curve with soft ceiling. */
+static float vcm_acoustic_scale(float rms, float peak, float near, int is_player_owned) {
+    float env = 0.65f * fmaxf(rms, 0.0f) + 0.35f * fmaxf(peak, 0.0f);
+    float n = vcm_clampf(near, 0.0f, 1.25f);
+    float prox = is_player_owned
+        ? (0.42f + 0.58f * powf(vcm_clampf(n, 0.0f, 1.0f), 0.75f))
+        : (0.08f + 0.92f * powf(vcm_clampf(n, 0.0f, 1.0f), 1.45f));
+    float norm_e = env / (is_player_owned ? 0.12f : 0.16f);
+    float loud = norm_e / (1.0f + 0.85f * norm_e);
+    float loud_curve = is_player_owned
+        ? (0.58f + 0.54f * powf(vcm_clampf(loud, 0.0f, 1.15f), 0.72f))
+        : (0.22f + 0.78f * powf(vcm_clampf(loud, 0.0f, 1.15f), 0.85f));
+    float raw = prox * loud_curve;
+    float ceil = is_player_owned ? 1.15f : 0.88f;
+    float s = ceil * tanhf(raw / ceil);
+    return vcm_clampf(s, is_player_owned ? 0.25f : 0.06f, ceil);
+}
+
+static void combat_vcm_trigger_2d(int kind, int mat, int sub, float near, float rms, float peak,
+                                  int is_player_owned, uint64_t now_ns) {
     CombatVcmSynth *s = &g_combat_vcm;
     float rboost = vcm_clampf(rms * 5.0f, 0.0f, 0.40f);
     float near_scale = vcm_clampf(0.45f + 0.55f * near, 0.45f, 1.0f);
+    float ac_scale = vcm_acoustic_scale(rms, peak, near, is_player_owned);
     if (kind == AUDIO_VCM_UH_GRAB) {
         if (sub == 0 && s->loco_active && s->loco_kind == AUDIO_VCM_UH_GLUE) return;
         int ascend_phase_switch = (sub == 3 || sub == 4 || sub == 5) &&
@@ -729,9 +750,13 @@ static void combat_vcm_trigger_2d(int kind, int mat, int sub, float near, float 
         combat_vcm_log_stage2d(is_detach ? "uh_detach" : is_fuse ? "fuse_bond" : "uh_glue", kind, AUDIO_MAT_DEFAULT,
                                amp, 1.0f, 1.0f);
     } else if (kind == AUDIO_VCM_HORSE_STEP) {
-        if (s->horse_last_ns != 0 && now_ns >= s->horse_last_ns && now_ns - s->horse_last_ns < 65000000ull) return;
+        float prio_score = near * (0.65f + 2.5f * (0.65f * rms + 0.35f * peak)) + (is_player_owned ? 0.50f : 0.0f);
+        int in_cd = (s->horse_last_ns != 0 && now_ns >= s->horse_last_ns && now_ns - s->horse_last_ns < 65000000ull);
+        int preempt = is_player_owned && in_cd && (prio_score > s->horse_last_score * 1.15f);
+        if (in_cd && !preempt) return;
         if (s->horse_spur_ns != 0 && now_ns >= s->horse_spur_ns && now_ns - s->horse_spur_ns < 95000000ull) return;
         s->horse_last_ns = now_ns;
+        s->horse_last_score = prio_score;
         int gait = (sub >> 4) & 0x03;
         int fpart = sub & 0x07;
         float w = (gait == 3) ? 1.18f : (gait == 2) ? 1.02f : (gait == 1) ? 0.86f : 0.72f;
@@ -751,16 +776,18 @@ static void combat_vcm_trigger_2d(int kind, int mat, int sub, float near, float 
         } else if (mat == AUDIO_MAT_WATER) {
             al0 = 0.22f; fl0 = 88.0f; fl1 = 56.0f; ah0 = 0.22f; fh0 = 260.0f; fh1 = 365.0f;
         }
-        float amp = w * near_scale * (0.80f + rboost);
+        float amp = w * ac_scale;
         s->loco_active = 1; s->loco_kind = kind; s->loco_t = 0.0f; s->loco_dur = dur;
         s->loco_al0 = al0 * amp; s->loco_fl0 = fl0; s->loco_fl1 = fl1; s->loco_tau_l = dur * 0.56f;
         s->loco_ah0 = ah0 * amp; s->loco_fh0 = fh0; s->loco_fh1 = fh1; s->loco_tau_h = dur * 0.46f;
         s->loco_l = lb; s->loco_r = rb;
-        combat_vcm_log_stage2d(gait == 3 ? "horse_land" : "horse_hoof", kind, mat, amp, lb, rb);
+        combat_vcm_log_stage2d(gait == 3 ? "horse_land" : (is_player_owned ? "horse_hoof" : "horse_near"),
+                               kind, mat, amp, lb, rb);
     } else if (kind == AUDIO_VCM_HORSE_SPUR) {
         if (s->horse_spur_ns != 0 && now_ns >= s->horse_spur_ns && now_ns - s->horse_spur_ns < 120000000ull) return;
         s->horse_spur_ns = now_ns;
-        float amp = near_scale * (0.90f + 0.5f * rboost);
+        s->horse_mount_ns = now_ns;
+        float amp = ac_scale * 1.05f;
         float dur = 0.075f;
         s->loco_active = 1; s->loco_kind = kind; s->loco_t = 0.0f; s->loco_dur = dur;
         s->loco_al0 = 0.38f * amp; s->loco_fl0 = 115.0f; s->loco_fl1 = 65.0f; s->loco_tau_l = dur * 0.58f;
@@ -917,6 +944,29 @@ static void combat_vcm_trigger_2d(int kind, int mat, int sub, float near, float 
         s->loco_ah0 = climbing_urgent ? 0.195f : 0.160f; s->loco_fh0 = 210.0f; s->loco_fh1 = 155.0f; s->loco_tau_h = dur * 0.46f;
         s->loco_l = 1.0f; s->loco_r = 1.0f;
         combat_vcm_log_stage2d("stamina_low", kind, AUDIO_MAT_DEFAULT, climbing_urgent ? 0.195f : 0.16f, 1.0f, 1.0f);
+    } else if (kind == AUDIO_VCM_ABILITY_WHEEL) {
+        uint64_t cd = (sub == 1) ? 28000000ull : 55000000ull;
+        int can_preempt = (sub == 2 || sub == 3) && s->loco_active && s->loco_kind == AUDIO_VCM_ABILITY_WHEEL && s->loco_sub == 1;
+        if (!can_preempt && s->wheel_last_ns != 0 && now_ns >= s->wheel_last_ns && now_ns - s->wheel_last_ns < cd) return;
+        s->wheel_last_ns = now_ns;
+        float dur = (sub == 2) ? 0.034f : (sub == 0) ? 0.026f : (sub == 3) ? 0.022f : 0.016f;
+        const char *tag = (sub == 2) ? "wheel_confirm" : (sub == 0) ? "wheel_open" : (sub == 3) ? "wheel_close" : "wheel_tick";
+        s->loco_active = 1; s->loco_kind = kind; s->loco_sub = sub; s->loco_t = 0.0f; s->loco_dur = dur;
+        if (sub == 2) {
+            s->loco_al0 = 0.145f; s->loco_fl0 = 115.0f; s->loco_fl1 = 165.0f; s->loco_tau_l = dur * 0.50f;
+            s->loco_ah0 = 0.245f; s->loco_fh0 = 340.0f; s->loco_fh1 = 480.0f; s->loco_tau_h = dur * 0.44f;
+        } else if (sub == 0) {
+            s->loco_al0 = 0.090f; s->loco_fl0 = 95.0f; s->loco_fl1 = 140.0f; s->loco_tau_l = dur * 0.48f;
+            s->loco_ah0 = 0.170f; s->loco_fh0 = 300.0f; s->loco_fh1 = 430.0f; s->loco_tau_h = dur * 0.42f;
+        } else if (sub == 3) {
+            s->loco_al0 = 0.065f; s->loco_fl0 = 120.0f; s->loco_fl1 = 80.0f; s->loco_tau_l = dur * 0.46f;
+            s->loco_ah0 = 0.115f; s->loco_fh0 = 330.0f; s->loco_fh1 = 210.0f; s->loco_tau_h = dur * 0.40f;
+        } else {
+            s->loco_al0 = 0.055f; s->loco_fl0 = 130.0f; s->loco_fl1 = 175.0f; s->loco_tau_l = dur * 0.44f;
+            s->loco_ah0 = 0.165f; s->loco_fh0 = 390.0f; s->loco_fh1 = 540.0f; s->loco_tau_h = dur * 0.38f;
+        }
+        s->loco_l = 1.0f; s->loco_r = 1.0f;
+        combat_vcm_log_stage2d(tag, kind, AUDIO_MAT_DEFAULT, s->loco_ah0, 1.0f, 1.0f);
     }
 }
 
@@ -959,10 +1009,11 @@ static void combat_vcm_trigger_climb_detach(int mat, int low_stamina, uint64_t n
     combat_vcm_log_stage2d("climb_detach", AUDIO_VCM_CLIMB_GRAB, mat, s->loco_ah0, 1.0f, 1.0f);
 }
 
-static void combat_vcm_trigger_loco(int kind, int mat, int sub, float near, float rms, int sprinting, uint64_t now_ns) {
+static void combat_vcm_trigger_loco_ex(int kind, int mat, int sub, float near, float rms, float peak,
+                                       int is_player_owned, int sprinting, uint64_t now_ns) {
     CombatVcmSynth *s = &g_combat_vcm;
     if (kind >= AUDIO_VCM_UH_GRAB) {
-        combat_vcm_trigger_2d(kind, mat, sub, near, rms, now_ns);
+        combat_vcm_trigger_2d(kind, mat, sub, near, rms, peak, is_player_owned, now_ns);
         return;
     }
     float rboost = vcm_clampf(rms * 4.5f, 0.0f, 0.35f);
@@ -1129,6 +1180,10 @@ static void combat_vcm_trigger_loco(int kind, int mat, int sub, float near, floa
     }
 }
 
+static void combat_vcm_trigger_loco(int kind, int mat, int sub, float near, float rms, int sprinting, uint64_t now_ns) {
+    combat_vcm_trigger_loco_ex(kind, mat, sub, near, rms, rms * 2.2f, 1, sprinting, now_ns);
+}
+
 static void combat_vcm_trigger(int kind, int mat, int bypass_swing_merge, float near, float rms,
                                float l_bal, float r_bal, uint64_t now_ns, uint32_t crc) {
     CombatVcmSynth *s = &g_combat_vcm;
@@ -1262,7 +1317,8 @@ static void combat_vcm_step(int rh_on, float dt, float sr, const float exp_pcm[2
                          (s->ascend_active ||
                           (s->loco_active && s->loco_kind == AUDIO_VCM_UH_GRAB && s->loco_sub >= 2) ||
                           (uh_hum_frame_lvl > 0.001f && uh_hum_frame_sub == 1));
-    if (!rh_on || !input_haptics_body_on() || ascend_sup || (rh_sup && !ascend_running)) {
+    int wheel_running = input_haptics_ui_allowed() && s->loco_active && s->loco_kind == AUDIO_VCM_ABILITY_WHEEL;
+    if (!rh_on || !input_haptics_body_on() || (ascend_sup && !wheel_running) || (rh_sup && !ascend_running && !wheel_running)) {
         combat_vcm_reset();
         return;
     }
@@ -1274,6 +1330,7 @@ static void combat_vcm_step(int rh_on, float dt, float sr, const float exp_pcm[2
     int loco_is_bypass = (s->loco_active &&
                           ((s->loco_kind == AUDIO_VCM_UH_GLUE && s->loco_sub == 2) ||
                            s->loco_kind == AUDIO_VCM_ARROW_FUSE ||
+                           s->loco_kind == AUDIO_VCM_ABILITY_WHEEL ||
                            (s->loco_kind == AUDIO_VCM_UH_GRAB && s->loco_sub >= 2)));
     if (imp_gate <= 0.001f) {
         s->swing_pending = 0;
@@ -2874,7 +2931,23 @@ static int voice_rh(AudioRenderer *r, const Mixer *m, ServerVoice *v, int cc, ui
         int part = strstr(name, "Accent") ? 3 : strstr(name, "Front") ? 1 : strstr(name, "Rear") ? 2 : 0;
         int gait = strstr(name, "Land") ? 0x30 : (strstr(name, "MoveFast") || strstr(name, "Jump")) ? 0x20 :
                    strstr(name, "MoveNormal") ? 0x10 : 0x00;
-        vcm_sub = gait | part;
+        int is_pl_mount = strstr(name, "_HrsPl_") != NULL ? 0x40 : 0x00;
+        vcm_sub = is_pl_mount | gait | part;
+    } else if (vcm_kind == AUDIO_VCM_ABILITY_WHEEL && name[0]) {
+        if (name_has_ci(name, "Decide") || name_has_ci(name, "Confirm") ||
+            name_has_ci(name, "Fix") || name_has_ci(name, "Set") ||
+            name_has_ci(name, "Ok") || name_has_ci(name, "Enter")) {
+            vcm_sub = 2;
+        } else if (name_has_ci(name, "Close") || name_has_ci(name, "Cancel") ||
+                   name_has_ci(name, "End") || name_has_ci(name, "Back") ||
+                   name_has_ci(name, "Hide")) {
+            vcm_sub = 3;
+        } else if (name_has_ci(name, "Open") || name_has_ci(name, "Start") ||
+                   name_has_ci(name, "Show") || name_has_ci(name, "Appear")) {
+            vcm_sub = 0;
+        } else {
+            vcm_sub = 1;
+        }
     } else if (vcm_kind == AUDIO_VCM_GLIDE_POP && name[0]) {
         vcm_sub = strstr(name, "UnEquip") ? 2 : strstr(name, "FlapFast") ? 3 : 1;
     } else if (vcm_kind == AUDIO_VCM_GLIDE_WIND && name[0]) {
@@ -3055,8 +3128,11 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
     int player_air_bow = 0, player_jumping = 0, player_bow_aiming = 0, player_low_stamina = 0, player_fuse_aim = 0;
     float surf_speed = 0.0f, fall_speed = 0.0f, glide_phys_gust = 0.0f;
     uint32_t air_fall_ms = 0;
-    int rh_suppressed = 0, ascend_sup = 0, freefall_air = 0;
+    int rh_suppressed = 0, ascend_sup = 0, ui_haptics_ok = 0, freefall_air = 0;
+    int horse_cand_valid = 0, horse_cand_mat = AUDIO_MAT_DEFAULT, horse_cand_sub = 0, horse_cand_owned = 0;
+    float horse_cand_score = -1.0f, horse_cand_near = 0.0f, horse_cand_rms = 0.0f, horse_cand_pk = 0.0f;
     if (rh_on) {
+        ui_haptics_ok = input_haptics_ui_allowed();
         rh_audio_report_tick();
         rh_now_ns = kern_now_ns();
         memset(exp_pcm[0], 0, (size_t)frames * sizeof(float));
@@ -3316,7 +3392,7 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
                                  v->rh_vcm == AUDIO_VCM_HORSE_STEP || v->rh_vcm == AUDIO_VCM_HORSE_SPUR ||
                                  v->rh_vcm == AUDIO_VCM_GLIDE_POP || v->rh_vcm == AUDIO_VCM_CLIMB_GRAB ||
                                  v->rh_vcm == AUDIO_VCM_PAD_TOGGLE || v->rh_vcm == AUDIO_VCM_ARROW_FUSE ||
-                                 v->rh_vcm == AUDIO_VCM_STAMINA_LOW);
+                                 v->rh_vcm == AUDIO_VCM_STAMINA_LOW || v->rh_vcm == AUDIO_VCM_ABILITY_WHEEL);
                 int vcm_is_loco = (v->rh_vcm == AUDIO_VCM_STEP_FAST || v->rh_vcm == AUDIO_VCM_STEP_SLOW ||
                                    v->rh_vcm == AUDIO_VCM_STEP_NAKED || v->rh_vcm == AUDIO_VCM_LAND ||
                                    v->rh_vcm == AUDIO_VCM_WATER || v->rh_vcm == AUDIO_VCM_WATER_DEEP || vcm_is_2d);
@@ -3333,14 +3409,17 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
                 int climb_reroute = on_climb &&
                     (v->rh_vcm == AUDIO_VCM_STEP_FAST || v->rh_vcm == AUDIO_VCM_STEP_SLOW ||
                      v->rh_vcm == AUDIO_VCM_STEP_NAKED || v->rh_vcm == AUDIO_VCM_LAND);
-                int gate_ok = is_ascend_grab ? !ascend_sup
+                int gate_ok = (v->rh_vcm == AUDIO_VCM_ABILITY_WHEEL) ? ui_haptics_ok
+                            : is_ascend_grab ? !ascend_sup
                             : is_fuse_bond ? !rh_suppressed
                             : (vcm_is_swing || vcm_is_loco) ? (input_audio_vcm_gain() > 0.001f) : !rh_suppressed;
                 if (is_water_loco && !is_water_splash && player_swimming) gate_ok = 0;
                 if (is_2c_foot && surf_air && !climb_reroute && v->rh_vcm != AUDIO_VCM_LAND && !is_water_splash) gate_ok = 0;
                 if ((v->rh_vcm == AUDIO_VCM_STEP_FAST || v->rh_vcm == AUDIO_VCM_STEP_SLOW ||
                      v->rh_vcm == AUDIO_VCM_STEP_NAKED) && surf_active) gate_ok = 0;
-                if ((v->rh_vcm == AUDIO_VCM_HORSE_STEP || v->rh_vcm == AUDIO_VCM_HORSE_SPUR) && !player_riding)
+                if (v->rh_vcm == AUDIO_VCM_HORSE_SPUR && !player_riding)
+                    gate_ok = 0;
+                if (v->rh_vcm == AUDIO_VCM_HORSE_STEP && player_riding && !(v->rh_vcm_sub & 0x40))
                     gate_ok = 0;
                 if (v->rh_vcm == AUDIO_VCM_CLIMB_GRAB &&
                     (!on_climb || (((v->rh_vcm_sub & 0x30) == 0x30) && !player_climbing))) {
@@ -3437,6 +3516,7 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
                                         v->rh_vcm == AUDIO_VCM_HORSE_SPUR || v->rh_vcm == AUDIO_VCM_GLIDE_POP ||
                                         v->rh_vcm == AUDIO_VCM_CLIMB_GRAB || v->rh_vcm == AUDIO_VCM_PAD_TOGGLE ||
                                         v->rh_vcm == AUDIO_VCM_ARROW_FUSE || v->rh_vcm == AUDIO_VCM_STAMINA_LOW ||
+                                        v->rh_vcm == AUDIO_VCM_ABILITY_WHEEL ||
                                         climb_reroute);
                     if (is_bush_sprint && !sprint_or_dash_ctx) {
                         v->rh_vcm_fresh = 0;
@@ -3479,8 +3559,25 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
                                     trig_sub = (player_gliding && g_combat_vcm.glide_wind_live) ? 3
                                              : (!player_gliding && g_combat_vcm.glide_wind_live) ? 2 : 1;
                                 }
-                                combat_vcm_trigger_loco(trig_kind, v->rh_vcm_mat, trig_sub, trig_near,
-                                                        trig_rms, player_sprinting, rh_now_ns);
+                                if (trig_kind == AUDIO_VCM_HORSE_STEP) {
+                                    int is_pl_mount = (trig_sub & 0x40) != 0;
+                                    int owned = (player_riding && is_pl_mount) ? 1 : 0;
+                                    float energy = 0.65f * trig_rms + 0.35f * pk;
+                                    float score = trig_near * (0.65f + 2.5f * energy) + (owned ? 0.50f : 0.0f);
+                                    if (!horse_cand_valid || score > horse_cand_score) {
+                                        horse_cand_valid = 1;
+                                        horse_cand_score = score;
+                                        horse_cand_mat = v->rh_vcm_mat;
+                                        horse_cand_sub = trig_sub;
+                                        horse_cand_near = trig_near;
+                                        horse_cand_rms = trig_rms;
+                                        horse_cand_pk = pk;
+                                        horse_cand_owned = owned;
+                                    }
+                                } else {
+                                    combat_vcm_trigger_loco_ex(trig_kind, v->rh_vcm_mat, trig_sub, trig_near,
+                                                               trig_rms, pk, 1, player_sprinting, rh_now_ns);
+                                }
                                 if (is_water_loco && g_combat_vcm.water_last_ns == rh_now_ns) {
                                     water_frame_lvl = 0.0f;
                                     for (int j = 0; j < r->param.voice_count; j++) {
@@ -3667,6 +3764,25 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
         }
     }
 #ifdef _WIN32
+    if (rh_on && horse_cand_valid) {
+        if (player_riding) {
+            int mount_recent = (g_combat_vcm.horse_mount_ns != 0 && rh_now_ns >= g_combat_vcm.horse_mount_ns &&
+                                rh_now_ns - g_combat_vcm.horse_mount_ns < 2500000000ull);
+            float mount_floor = mount_recent ? fmaxf(0.42f, g_combat_vcm.horse_mount_near * 0.72f) : 0.42f;
+            if (horse_cand_owned && horse_cand_near >= mount_floor) {
+                float alpha = (horse_cand_near > g_combat_vcm.horse_mount_near) ? 0.55f : 0.08f;
+                g_combat_vcm.horse_mount_near = mount_recent
+                    ? (g_combat_vcm.horse_mount_near + alpha * (horse_cand_near - g_combat_vcm.horse_mount_near))
+                    : horse_cand_near;
+                g_combat_vcm.horse_mount_ns = rh_now_ns;
+                combat_vcm_trigger_loco_ex(AUDIO_VCM_HORSE_STEP, horse_cand_mat, horse_cand_sub,
+                                           horse_cand_near, horse_cand_rms, horse_cand_pk, 1, 0, rh_now_ns);
+            }
+        } else {
+            combat_vcm_trigger_loco_ex(AUDIO_VCM_HORSE_STEP, horse_cand_mat, horse_cand_sub,
+                                       horse_cand_near, horse_cand_rms, horse_cand_pk, 0, 0, rh_now_ns);
+        }
+    }
     if (rh_on) {
         if (recall_voices > 0 && !rh_suppressed && input_audio_vcm_gain() > 0.001f) {
             if (recall_frame_lvl > g_combat_vcm.recall_base_ema * 1.45f && recall_frame_lvl >= 0.012f) {

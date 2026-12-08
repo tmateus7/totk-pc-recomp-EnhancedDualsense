@@ -244,6 +244,8 @@ void input_sync_speaker_routing(void);
 int input_haptics_suppressed(void);
 // 1 when real UI/menus/movies/cutscenes (ignoring camera-freeze during Ascend) should suppress Ascend haptics.
 int input_haptics_ascend_suppressed(void);
+// 1 when Extended haptics UI feedback (e.g. Ability Wheel) is allowed even while world/camera is slowed or frozen.
+int input_haptics_ui_allowed(void);
 // Combined 0..1 gain for audio-driven VCM (0 during cutscenes/Vanilla/active Switch HD Rumble, smooth release after).
 float input_audio_vcm_gain(void);
 // Shut down input and release controllers cleanly before plat_exit (ExitProcess skips atexit). Idempotent.

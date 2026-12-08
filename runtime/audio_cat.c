@@ -501,6 +501,10 @@ int audio_cat_vcm_kind_from_name(const char *name) {
                 strstr(pl, "Hold") || strstr(pl, "Slip")) return AUDIO_VCM_CLIMB_GRAB;
         }
         const char *hrs = strstr(name, "_HrsPl_");
+        if (!hrs) hrs = strstr(name, "_HrsWld_");
+        if (!hrs) hrs = strstr(name, "_HrsNpc_");
+        if (!hrs) hrs = strstr(name, "_Hrs_");
+        if (!hrs) hrs = strstr(name, "_Horse_");
         if (hrs) {
             if (strstr(hrs, "Move") || strstr(hrs, "Land") || strstr(hrs, "Jump")) return AUDIO_VCM_HORSE_STEP;
         }
@@ -527,6 +531,40 @@ int audio_cat_vcm_kind_from_name(const char *name) {
         (strncmp(name, "Sys_Guts", 8) == 0 || strncmp(name, "Guts_Warning", 12) == 0 ||
          strncmp(name, "UI_Guts", 7) == 0 || strncmp(name, "Stamina_Low", 11) == 0)) {
         return AUDIO_VCM_STAMINA_LOW;
+    }
+
+    // L Ability Wheel UI sounds (open, cursor tick/hover, confirm/selection, close/cancel)
+    if (!ci_str_has(name, "_Vo_") && strncasecmp(name, "Vo_", 3) != 0 &&
+        !ci_str_has(name, "Bgm_") &&
+        !ci_str_has(name, "Weapon") && !ci_str_has(name, "Shield") &&
+        !ci_str_has(name, "Bow") && !ci_str_has(name, "Pouch") &&
+        !ci_str_has(name, "Material") && !ci_str_has(name, "Arrow") &&
+        !ci_str_has(name, "Item_") &&
+        (strncmp(name, "Sys_Shortcut_", 13) == 0 ||
+         strncmp(name, "Sys_Ability", 11) == 0 ||
+         strncmp(name, "Sys_RingMenu", 12) == 0 ||
+         strncmp(name, "Sys_Ring_", 9) == 0 ||
+         strncmp(name, "Sys_Wheel_", 10) == 0 ||
+         strncmp(name, "Sys_SpecialPower", 16) == 0 ||
+         strncmp(name, "Sys_RightHand", 13) == 0 ||
+         strncmp(name, "Sys_ZonauWheel", 14) == 0 ||
+         strncmp(name, "Sys_ZonauRing", 13) == 0 ||
+         strncmp(name, "AbilityWheel_", 13) == 0 ||
+         strncmp(name, "AbilitySelect_", 14) == 0 ||
+         strncmp(name, "AbilityRing_", 12) == 0 ||
+         strncmp(name, "Shortcut_Ability", 16) == 0 ||
+         strncmp(name, "Shortcut_Ring", 13) == 0 ||
+         strncmp(name, "Shortcut_Wheel", 14) == 0)) {
+        if (ci_str_has(name, "Open") || ci_str_has(name, "Start") || ci_str_has(name, "Show") ||
+            ci_str_has(name, "Appear") || ci_str_has(name, "Cursol") || ci_str_has(name, "Cursor") ||
+            ci_str_has(name, "Move") || ci_str_has(name, "Hover") || ci_str_has(name, "Tick") ||
+            ci_str_has(name, "Focus") || ci_str_has(name, "Change") || ci_str_has(name, "Step") ||
+            ci_str_has(name, "Select") || ci_str_has(name, "Decide") || ci_str_has(name, "Confirm") ||
+            ci_str_has(name, "Fix") || ci_str_has(name, "Set") || ci_str_has(name, "Ok") ||
+            ci_str_has(name, "Enter") || ci_str_has(name, "Close") || ci_str_has(name, "Cancel") ||
+            ci_str_has(name, "End") || ci_str_has(name, "Back") || ci_str_has(name, "Hide")) {
+            return AUDIO_VCM_ABILITY_WHEEL;
+        }
     }
 
     return AUDIO_VCM_NONE;
@@ -608,7 +646,7 @@ int audio_cat_material_from_path(const char *path) {
 
 int audio_cat_vcm_gate(int kind, const char *name, int bow_recent, float near) {
     if (kind == AUDIO_VCM_NONE) return 0;
-    if (kind == AUDIO_VCM_PAD_TOGGLE || kind == AUDIO_VCM_STAMINA_LOW) return 1;
+    if (kind == AUDIO_VCM_PAD_TOGGLE || kind == AUDIO_VCM_STAMINA_LOW || kind == AUDIO_VCM_ABILITY_WHEEL) return 1;
     if (kind == AUDIO_VCM_EXPLOSION || kind == AUDIO_VCM_SURF_FAST ||
         kind == AUDIO_VCM_SURF_EDGE || kind == AUDIO_VCM_RAIN) {
         return near >= 0.15f ? 1 : 0;

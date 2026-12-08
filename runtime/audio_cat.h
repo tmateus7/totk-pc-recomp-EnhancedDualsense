@@ -44,6 +44,7 @@ enum {
     AUDIO_VCM_RECALL_TICK = 26, // Modoreco_*_lp / Modoreco_Count* / Tick* / Time* timer tick rhythm
     AUDIO_VCM_ARROW_FUSE  = 27, // Fire/Ice/Electric/WaterArrow_*, BombArrow_Charge*/Fuse*/Draw*, Arrow_Fuse*, ScraBuild_Arrow*
     AUDIO_VCM_STAMINA_LOW = 28, // Sys_Guts* / Guts_Warning* / UI_Guts* / Stamina_Low*
+    AUDIO_VCM_ABILITY_WHEEL = 29, // L Ability Wheel open / cursor tick / confirm / close UI SFX
 };
 
 enum {
