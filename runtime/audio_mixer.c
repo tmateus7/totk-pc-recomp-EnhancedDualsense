@@ -597,9 +597,9 @@ static float vcm_distance_atten(float near, float floor_near, float full_near, f
 static void combat_vcm_arm_explosion(float near, float pan_l, float pan_r,
                                      uint64_t now_ns, uint32_t crc, float rms, uint64_t played) {
     CombatVcmSynth *s = &g_combat_vcm;
-    float dist = vcm_distance_atten(near, 0.12f, 0.76f, 0.12f, 1.35f);
-    float loud = 0.85f + 0.22f * vcm_clampf(rms * 3.5f, 0.0f, 1.0f);
-    float amp = vcm_clampf(dist * loud, 0.10f, 1.0f);
+    float dist = vcm_distance_atten(near, 0.12f, 0.85f, 0.08f, 1.50f);
+    float loud = 0.86f + 0.20f * vcm_clampf(rms * 3.5f, 0.0f, 1.0f);
+    float amp = vcm_clampf(dist * loud, 0.08f, 1.0f);
     float bl = vcm_clampf(pan_l, 0.55f, 1.0f);
     float br = vcm_clampf(pan_r, 0.55f, 1.0f);
     if (s->exp_blast_active && s->exp_blast_last_ns != 0 && now_ns >= s->exp_blast_last_ns &&
@@ -611,7 +611,7 @@ static void combat_vcm_arm_explosion(float near, float pan_l, float pan_r,
     }
     s->exp_blast_active = 1;
     s->exp_blast_t = 0.0f;
-    s->exp_blast_dur = 0.200f;
+    s->exp_blast_dur = 0.160f + 0.120f * dist;
     s->exp_blast_amp = amp;
     s->exp_blast_l = bl;
     s->exp_blast_r = br;
@@ -661,24 +661,24 @@ static float vcm_acoustic_scale(float rms, float peak, float near, int is_player
     float env = 0.65f * fmaxf(rms, 0.0f) + 0.35f * fmaxf(peak, 0.0f);
     float n = vcm_clampf(near, 0.0f, 1.25f);
     float prox = is_player_owned
-        ? vcm_distance_atten(n, 0.10f, 0.74f, 0.40f, 1.00f)
-        : vcm_distance_atten(n, 0.16f, 0.74f, 0.10f, 1.35f);
+        ? vcm_distance_atten(n, 0.10f, 0.78f, 0.40f, 1.00f)
+        : vcm_distance_atten(n, 0.15f, 0.82f, 0.08f, 1.45f);
     float norm_e = env / (is_player_owned ? 0.11f : 0.13f);
     float loud = norm_e / (1.0f + 0.80f * norm_e);
     float loud_curve = is_player_owned
         ? (0.62f + 0.48f * powf(vcm_clampf(loud, 0.0f, 1.15f), 0.72f))
-        : (0.55f + 0.50f * powf(vcm_clampf(loud, 0.0f, 1.15f), 0.75f));
+        : (0.58f + 0.48f * powf(vcm_clampf(loud, 0.0f, 1.15f), 0.75f));
     float raw = prox * loud_curve;
     float ceil = is_player_owned ? 1.15f : 0.90f;
     float s = ceil * tanhf(raw / ceil);
-    return vcm_clampf(s, is_player_owned ? 0.25f : 0.07f, ceil);
+    return vcm_clampf(s, is_player_owned ? 0.25f : 0.06f, ceil);
 }
 
 static void combat_vcm_trigger_2d(int kind, int mat, int sub, float near, float rms, float peak,
                                   int is_player_owned, uint64_t now_ns) {
     CombatVcmSynth *s = &g_combat_vcm;
     if (kind != AUDIO_VCM_ABILITY_WHEEL && s->wheel_confirm_ns != 0 &&
-        now_ns >= s->wheel_confirm_ns && (now_ns - s->wheel_confirm_ns) < 95000000ull) {
+        now_ns >= s->wheel_confirm_ns && (now_ns - s->wheel_confirm_ns) < 120000000ull) {
         return;
     }
     float rboost = vcm_clampf(rms * 5.0f, 0.0f, 0.40f);
@@ -775,7 +775,7 @@ static void combat_vcm_trigger_2d(int kind, int mat, int sub, float near, float 
         int gait = (sub >> 4) & 0x03;
         int fpart = sub & 0x07;
         float w = (gait == 3) ? 1.18f : (gait == 2) ? 1.02f : (gait == 1) ? 0.86f : 0.72f;
-        float dur = (gait == 3) ? 0.062f : (gait == 2) ? 0.044f : (gait == 1) ? 0.040f : 0.036f;
+        float dur = (gait == 3) ? 0.076f : (gait == 2) ? 0.056f : (gait == 1) ? 0.052f : 0.048f;
         float lb = 1.0f, rb = 1.0f;
         if (gait != 3) {
             int side = s->horse_alt ? 2 : 1;
@@ -969,26 +969,26 @@ static void combat_vcm_trigger_2d(int kind, int mat, int sub, float near, float 
             }
             s->wheel_confirm_ns = now_ns;
             s->wheel_last_ns = now_ns;
-            float dur = 0.052f;
+            float dur = 0.068f;
             s->loco_active = 1; s->loco_kind = kind; s->loco_sub = 2; s->loco_t = 0.0f; s->loco_dur = dur;
-            s->loco_al0 = 0.300f; s->loco_fl0 = 118.0f; s->loco_fl1 = 178.0f; s->loco_tau_l = dur * 0.54f;
-            s->loco_ah0 = 0.420f; s->loco_fh0 = 350.0f; s->loco_fh1 = 520.0f; s->loco_tau_h = dur * 0.46f;
+            s->loco_al0 = 0.360f; s->loco_fl0 = 115.0f; s->loco_fl1 = 178.0f; s->loco_tau_l = dur * 0.56f;
+            s->loco_ah0 = 0.480f; s->loco_fh0 = 345.0f; s->loco_fh1 = 525.0f; s->loco_tau_h = dur * 0.48f;
             s->loco_l = 1.0f; s->loco_r = 1.0f;
             combat_vcm_log_stage2d("wheel_confirm", kind, AUDIO_MAT_DEFAULT, s->loco_ah0, 1.0f, 1.0f);
         } else {
             if (s->wheel_confirm_ns != 0 && now_ns >= s->wheel_confirm_ns &&
-                now_ns - s->wheel_confirm_ns < 95000000ull) {
+                now_ns - s->wheel_confirm_ns < 120000000ull) {
                 return;
             }
             if (s->wheel_last_ns != 0 && now_ns >= s->wheel_last_ns &&
-                now_ns - s->wheel_last_ns < 55000000ull) {
+                now_ns - s->wheel_last_ns < 26000000ull) {
                 return;
             }
             s->wheel_last_ns = now_ns;
-            float dur = 0.018f;
+            float dur = 0.032f;
             s->loco_active = 1; s->loco_kind = kind; s->loco_sub = 1; s->loco_t = 0.0f; s->loco_dur = dur;
-            s->loco_al0 = 0.095f; s->loco_fl0 = 132.0f; s->loco_fl1 = 180.0f; s->loco_tau_l = dur * 0.44f;
-            s->loco_ah0 = 0.240f; s->loco_fh0 = 400.0f; s->loco_fh1 = 560.0f; s->loco_tau_h = dur * 0.38f;
+            s->loco_al0 = 0.165f; s->loco_fl0 = 125.0f; s->loco_fl1 = 175.0f; s->loco_tau_l = dur * 0.56f;
+            s->loco_ah0 = 0.340f; s->loco_fh0 = 360.0f; s->loco_fh1 = 510.0f; s->loco_tau_h = dur * 0.47f;
             s->loco_l = 1.0f; s->loco_r = 1.0f;
             combat_vcm_log_stage2d("wheel_tick", kind, AUDIO_MAT_DEFAULT, s->loco_ah0, 1.0f, 1.0f);
         }
@@ -1383,7 +1383,7 @@ static void combat_vcm_step(int rh_on, float dt, float sr, const float exp_pcm[2
         float zc_l = 0.0f, zc_h = 0.0f;
         float nframes = (float)(frames > 0 ? frames : 1);
         float dbg_l_rms[2] = {0}, dbg_l_pk[2] = {0}, dbg_h_rms[2] = {0}, dbg_h_pk[2] = {0};
-        float rel_alpha = exp_voices > 0 ? 0.30f : 0.45f;
+        float rel_alpha = exp_voices > 0 ? 0.22f : 0.16f;
 
         for (int ch = 0; ch < 2; ch++) {
             float sq_l = 0.0f, pk_l = 0.0f, sq_h = 0.0f, pk_h = 0.0f;
@@ -1427,11 +1427,11 @@ static void combat_vcm_step(int rh_on, float dt, float sr, const float exp_pcm[2
                     ? exp_max_near
                     : (s->exp_near_env + 0.25f * (exp_max_near - s->exp_near_env));
             }
-            float exp_dist = vcm_distance_atten(s->exp_near_env, 0.12f, 0.76f, 0.12f, 1.35f);
+            float exp_dist = vcm_distance_atten(s->exp_near_env, 0.12f, 0.85f, 0.08f, 1.50f);
             float norm_l = tanhf((0.60f * rms_l + 0.40f * pk_l) * 5.2f);
             float norm_h = tanhf((0.60f * rms_h + 0.40f * pk_h) * 3.8f);
-            float raw_l = exp_dist * norm_l * 1.05f;
-            float raw_h = exp_dist * norm_h * 0.92f;
+            float raw_l = exp_dist * norm_l * 1.08f;
+            float raw_h = exp_dist * norm_h * 0.94f;
             s->exp_env_l[ch] += (raw_l > s->exp_env_l[ch] ? 0.88f : rel_alpha) * (raw_l - s->exp_env_l[ch]);
             s->exp_env_h[ch] += (raw_h > s->exp_env_h[ch] ? 0.88f : rel_alpha) * (raw_h - s->exp_env_h[ch]);
         }
@@ -1850,6 +1850,9 @@ static void combat_vcm_step(int rh_on, float dt, float sr, const float exp_pcm[2
                 pcm_mod = 1.00f + 0.18f * vcm_clampf(s->water_pcm_env * 4.0f, 0.0f, 1.0f);
                 win_l = 1.0f - u * u;
                 win_h = 1.0f - u;
+            } else if (s->loco_kind == AUDIO_VCM_HORSE_STEP) {
+                win_l = 1.0f - u * u;
+                win_h = 1.0f - u * u;
             }
             t_fl = s->loco_fl0 + (s->loco_fl1 - s->loco_fl0) * u;
             t_al = s->loco_al0 * expf(-s->loco_t / s->loco_tau_l) * loco_g * pcm_mod * win_l;
@@ -1880,10 +1883,12 @@ static void combat_vcm_step(int rh_on, float dt, float sr, const float exp_pcm[2
         combat_vcm_log_stage2c("rain", AUDIO_VCM_RAIN, AUDIO_MAT_WATER, s->rain_env, l_ah, r_ah);
     }
 
-    int vcm_mode = (have_exp || loco_is_bypass || have_arrow_fuse ||
-                    (have_imp && have_uh_hum && s->uh_hum_sub == 0))
-        ? RH_AUDIO_VCM_BLEND
-        : (imp_is_hit ? RH_AUDIO_VCM_REPLACE : RH_AUDIO_VCM_YIELD);
+    int vcm_mode = (have_loco && s->loco_kind == AUDIO_VCM_ABILITY_WHEEL)
+        ? RH_AUDIO_VCM_REPLACE
+        : (have_exp || loco_is_bypass || have_arrow_fuse ||
+           (have_imp && have_uh_hum && s->uh_hum_sub == 0))
+            ? RH_AUDIO_VCM_BLEND
+            : (imp_is_hit ? RH_AUDIO_VCM_REPLACE : RH_AUDIO_VCM_YIELD);
     rh_audio_vcm_set_ex(l_al, fl, l_ah, fh, r_al, fl, r_ah, fh, vcm_mode);
     s->vcm_pushed = 1;
 }
@@ -3333,7 +3338,7 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
                     }
                     if (v->rh_vcm_exp_state == 1) {
                         v->rh_vcm_exp_age += dt_v;
-                        if (sup || v->rh_vcm_exp_age >= 0.210f) v->rh_vcm_exp_state = 2;
+                        if (sup || v->rh_vcm_exp_age >= 0.340f) v->rh_vcm_exp_state = 2;
                     }
                 } else {
                     float pan_l = near > 1e-4f ? nl / near : 1.0f;
@@ -3353,11 +3358,11 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
                         combat_vcm_arm_explosion(near, pan_l, pan_r, rh_now_ns, v->rh_crc, rms, v->played);
                     }
                     float win = 1.0f;
-                    if (v->rh_vcm_exp_age >= 0.210f) {
+                    if (v->rh_vcm_exp_age >= 0.340f) {
                         win = 0.0f;
                         v->rh_vcm_exp_state = 2;
-                    } else if (v->rh_vcm_exp_age > 0.120f) {
-                        float u = (0.210f - v->rh_vcm_exp_age) / 0.090f;
+                    } else if (v->rh_vcm_exp_age > 0.140f) {
+                        float u = (0.340f - v->rh_vcm_exp_age) / 0.200f;
                         win = u * u;
                     }
                     v->rh_vcm_exp_age += dt_v;

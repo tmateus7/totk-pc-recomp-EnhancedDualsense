@@ -2332,7 +2332,10 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
     {
         static int wheel_prev;
         static int wheel_sector = -1;
+        static int wheel_a_prev;
+        static int wheel_confirmed;
         int l_held = (b & (1ull << B_L)) != 0;
+        int a_held = (b & (1ull << B_A)) != 0;
         int sc = l_held ? menu_cursor_shortcut() : 0;
         int wheel_now = l_held && sc != 0 && !menu_is_open() && !g_block &&
                         !menu_cursor_map() && !menu_cursor_dialogue() && !movie_playing();
@@ -2340,21 +2343,27 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
             __atomic_store_n(&g_ability_wheel_open_ns, kern_now_ns(), __ATOMIC_RELEASE);
             __atomic_store_n(&g_ability_wheel_active, 1, __ATOMIC_RELEASE);
             wheel_sector = -1;
+            wheel_confirmed = 0;
         } else if (!wheel_now && wheel_prev) {
             __atomic_store_n(&g_ability_wheel_rel_ns, kern_now_ns(), __ATOMIC_RELEASE);
             __atomic_store_n(&g_ability_wheel_active, 0, __ATOMIC_RELEASE);
-            if (!menu_is_open() && !g_block && !menu_cursor_dialogue() && !movie_playing()) {
+            if (!wheel_confirmed && !menu_is_open() && !g_block && !menu_cursor_dialogue() && !movie_playing()) {
                 __atomic_fetch_add(&g_ability_wheel_confirm_seq, 1u, __ATOMIC_RELEASE);
             }
             wheel_sector = -1;
+            wheel_confirmed = 0;
         }
         if (wheel_now) {
+            if (a_held && !wheel_a_prev) {
+                wheel_confirmed = 1;
+                __atomic_fetch_add(&g_ability_wheel_confirm_seq, 1u, __ATOMIC_RELEASE);
+            }
             float rx = (float)sr[0] / (float)STICK_MAX;
             float ry = (float)sr[1] / (float)STICK_MAX;
             float mag = sqrtf(rx * rx + ry * ry);
-            if (mag < 0.25f) {
+            if (mag < 0.16f) {
                 wheel_sector = -1;
-            } else if (mag >= 0.42f) {
+            } else if (mag >= 0.28f) {
                 const float two_pi = 6.2831853f;
                 const float sec_w = two_pi / 8.0f;
                 float ang = atan2f(ry, rx);
@@ -2362,12 +2371,12 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
                 int cand = (int)((ang + 0.5f * sec_w) / sec_w) & 7;
                 int accept = (wheel_sector < 0);
                 if (!accept && cand != wheel_sector) {
-                    /* Angular hysteresis (~6 deg) to prevent chatter on sector boundaries. */
+                    /* Light angular hysteresis (~3 deg) to prevent boundary chatter while staying responsive on fast sweeps. */
                     float prev_c = (float)wheel_sector * sec_w;
                     float diff = ang - prev_c;
                     if (diff > 3.14159265f) diff -= two_pi;
                     if (diff < -3.14159265f) diff += two_pi;
-                    if (fabsf(diff) > (0.5f * sec_w + 0.105f)) accept = 1;
+                    if (fabsf(diff) > (0.5f * sec_w + 0.055f)) accept = 1;
                 }
                 if (accept) {
                     wheel_sector = cand;
@@ -2375,6 +2384,7 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
                 }
             }
         }
+        wheel_a_prev = a_held;
         wheel_prev = wheel_now;
     }
     *buttons = b; *lx = sl[0]; *ly = sl[1]; *rx = sr[0]; *ry = sr[1];
