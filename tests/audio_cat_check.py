@@ -519,6 +519,8 @@ int main(void) {
     assert(audio_cat_vcm_kind_from_name("Mt_Stone_HrsWld_MoveNormal_Rear00") == AUDIO_VCM_HORSE_STEP);
     assert(audio_cat_vcm_kind_from_name("Mt_Dirt_Horse_LandMiddle_Front00") == AUDIO_VCM_HORSE_STEP);
     assert(audio_cat_vcm_kind_from_name("Sys_Shortcut_Open_00") == AUDIO_VCM_ABILITY_WHEEL);
+    assert(audio_cat_vcm_kind_from_name("Sys_ShortCut_Open_00") == AUDIO_VCM_ABILITY_WHEEL);
+    assert(audio_cat_vcm_kind_from_name("ShortCut_CursolMove_00") == AUDIO_VCM_ABILITY_WHEEL);
     assert(audio_cat_vcm_kind_from_name("Sys_Shortcut_CursolMove_00") == AUDIO_VCM_ABILITY_WHEEL);
     assert(audio_cat_vcm_kind_from_name("Sys_Shortcut_Decide_00") == AUDIO_VCM_ABILITY_WHEEL);
     assert(audio_cat_vcm_kind_from_name("Sys_Shortcut_Close_00") == AUDIO_VCM_ABILITY_WHEEL);

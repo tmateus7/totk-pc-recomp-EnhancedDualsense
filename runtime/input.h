@@ -246,6 +246,10 @@ int input_haptics_suppressed(void);
 int input_haptics_ascend_suppressed(void);
 // 1 when Extended haptics UI feedback (e.g. Ability Wheel) is allowed even while world/camera is slowed or frozen.
 int input_haptics_ui_allowed(void);
+// Ability Wheel (L wheel) live state: 1 while L wheel is active, 2 for 180ms after release, 0 otherwise. Any thread.
+int input_ability_wheel_state(void);
+// Timestamp (kern_now_ns) when the L Ability Wheel was opened. Any thread.
+uint64_t input_ability_wheel_open_ns(void);
 // Combined 0..1 gain for audio-driven VCM (0 during cutscenes/Vanilla/active Switch HD Rumble, smooth release after).
 float input_audio_vcm_gain(void);
 // Shut down input and release controllers cleanly before plat_exit (ExitProcess skips atexit). Idempotent.

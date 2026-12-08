@@ -541,6 +541,7 @@ int audio_cat_vcm_kind_from_name(const char *name) {
         !ci_str_has(name, "Material") && !ci_str_has(name, "Arrow") &&
         !ci_str_has(name, "Item_") &&
         (strncmp(name, "Sys_Shortcut_", 13) == 0 ||
+         strncmp(name, "Sys_ShortCut_", 13) == 0 ||
          strncmp(name, "Sys_Ability", 11) == 0 ||
          strncmp(name, "Sys_RingMenu", 12) == 0 ||
          strncmp(name, "Sys_Ring_", 9) == 0 ||
@@ -549,6 +550,7 @@ int audio_cat_vcm_kind_from_name(const char *name) {
          strncmp(name, "Sys_RightHand", 13) == 0 ||
          strncmp(name, "Sys_ZonauWheel", 14) == 0 ||
          strncmp(name, "Sys_ZonauRing", 13) == 0 ||
+         strncmp(name, "ShortCut_", 9) == 0 ||
          strncmp(name, "AbilityWheel_", 13) == 0 ||
          strncmp(name, "AbilitySelect_", 14) == 0 ||
          strncmp(name, "AbilityRing_", 12) == 0 ||

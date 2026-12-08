@@ -2206,6 +2206,8 @@ int input_pad_stick_percent(double pct[2]) {
 }
 
 static uint64_t g_buttons_last;   // the merged buttons of the last poll (input_buttons_last)
+static int g_ability_wheel_active;
+static uint64_t g_ability_wheel_open_ns, g_ability_wheel_rel_ns;
 
 static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
     uint64_t b = 0;
@@ -2326,6 +2328,21 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
     stick_bits(&b, sl[0], sl[1], B_SL_LEFT);
     stick_bits(&b, sr[0], sr[1], B_SR_LEFT);
     __atomic_store_n(&g_buttons_last, b, __ATOMIC_RELAXED);
+    {
+        static int wheel_prev;
+        int l_held = (b & (1ull << B_L)) != 0;
+        int sc = l_held ? menu_cursor_shortcut() : 0;
+        int wheel_now = l_held && sc != 0 && !menu_is_open() && !g_block &&
+                        !menu_cursor_map() && !menu_cursor_dialogue() && !movie_playing();
+        if (wheel_now && !wheel_prev) {
+            __atomic_store_n(&g_ability_wheel_open_ns, kern_now_ns(), __ATOMIC_RELEASE);
+            __atomic_store_n(&g_ability_wheel_active, 1, __ATOMIC_RELEASE);
+        } else if (!wheel_now && wheel_prev) {
+            __atomic_store_n(&g_ability_wheel_rel_ns, kern_now_ns(), __ATOMIC_RELEASE);
+            __atomic_store_n(&g_ability_wheel_active, 0, __ATOMIC_RELEASE);
+        }
+        wheel_prev = wheel_now;
+    }
     *buttons = b; *lx = sl[0]; *ly = sl[1]; *rx = sr[0]; *ry = sr[1];
 }
 
@@ -2584,6 +2601,20 @@ int input_haptics_ui_allowed(void) {
         return 0;
     }
     return 1;
+}
+
+int input_ability_wheel_state(void) {
+    if (__atomic_load_n(&g_ability_wheel_active, __ATOMIC_ACQUIRE)) return 1;
+    uint64_t rel = __atomic_load_n(&g_ability_wheel_rel_ns, __ATOMIC_ACQUIRE);
+    if (rel != 0) {
+        uint64_t now = kern_now_ns();
+        if (now >= rel && (now - rel) < 180000000ull) return 2;
+    }
+    return 0;
+}
+
+uint64_t input_ability_wheel_open_ns(void) {
+    return __atomic_load_n(&g_ability_wheel_open_ns, __ATOMIC_ACQUIRE);
 }
 
 float input_audio_vcm_gain(void) {

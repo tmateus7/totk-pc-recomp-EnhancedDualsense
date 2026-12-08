@@ -342,6 +342,7 @@ typedef struct {
     float exp_lp450_1[2];
     float exp_prev_low[2], exp_prev_mid[2];
     float exp_env_l[2], exp_env_h[2];
+    float exp_near_env;
     float exp_hz_l, exp_hz_h;
     int exp_live;
 
@@ -479,6 +480,7 @@ static void combat_vcm_clear_exp_filters(CombatVcmSynth *s) {
     memset(s->exp_env_h, 0, sizeof s->exp_env_h);
     s->exp_hz_l = 65.0f;
     s->exp_hz_h = 220.0f;
+    s->exp_near_env = 0.0f;
     s->exp_live = 0;
 }
 
@@ -585,10 +587,18 @@ static void combat_vcm_start_swing(CombatVcmSynth *s, float near, float l_bal, f
                        l_bal, r_bal);
 }
 
+static float vcm_distance_atten(float near, float floor_near, float min_gain, float exponent) {
+    float span = 1.0f - floor_near;
+    float d = span > 1e-4f ? vcm_clampf((near - floor_near) / span, 0.0f, 1.0f) : 1.0f;
+    return vcm_clampf(min_gain + (1.0f - min_gain) * powf(d, exponent), min_gain, 1.0f);
+}
+
 static void combat_vcm_arm_explosion(float near, float pan_l, float pan_r,
                                      uint64_t now_ns, uint32_t crc, float rms, uint64_t played) {
     CombatVcmSynth *s = &g_combat_vcm;
-    float amp = vcm_clampf((near - 0.12f) / 0.48f, 0.48f, 1.0f);
+    float dist = vcm_distance_atten(near, 0.12f, 0.10f, 1.65f);
+    float loud = 0.78f + 0.30f * vcm_clampf(rms * 4.0f, 0.0f, 1.0f);
+    float amp = vcm_clampf(dist * loud, 0.10f, 1.0f);
     float bl = vcm_clampf(pan_l, 0.55f, 1.0f);
     float br = vcm_clampf(pan_r, 0.55f, 1.0f);
     if (s->exp_blast_active && s->exp_blast_last_ns != 0 && now_ns >= s->exp_blast_last_ns &&
@@ -650,17 +660,17 @@ static float vcm_acoustic_scale(float rms, float peak, float near, int is_player
     float env = 0.65f * fmaxf(rms, 0.0f) + 0.35f * fmaxf(peak, 0.0f);
     float n = vcm_clampf(near, 0.0f, 1.25f);
     float prox = is_player_owned
-        ? (0.42f + 0.58f * powf(vcm_clampf(n, 0.0f, 1.0f), 0.75f))
-        : (0.08f + 0.92f * powf(vcm_clampf(n, 0.0f, 1.0f), 1.45f));
+        ? vcm_distance_atten(n, 0.05f, 0.30f, 1.05f)
+        : vcm_distance_atten(n, 0.15f, 0.06f, 1.75f);
     float norm_e = env / (is_player_owned ? 0.12f : 0.16f);
     float loud = norm_e / (1.0f + 0.85f * norm_e);
     float loud_curve = is_player_owned
         ? (0.58f + 0.54f * powf(vcm_clampf(loud, 0.0f, 1.15f), 0.72f))
         : (0.22f + 0.78f * powf(vcm_clampf(loud, 0.0f, 1.15f), 0.85f));
     float raw = prox * loud_curve;
-    float ceil = is_player_owned ? 1.15f : 0.88f;
+    float ceil = is_player_owned ? 1.15f : 0.85f;
     float s = ceil * tanhf(raw / ceil);
-    return vcm_clampf(s, is_player_owned ? 0.25f : 0.06f, ceil);
+    return vcm_clampf(s, is_player_owned ? 0.25f : 0.05f, ceil);
 }
 
 static void combat_vcm_trigger_2d(int kind, int mat, int sub, float near, float rms, float peak,
@@ -949,21 +959,21 @@ static void combat_vcm_trigger_2d(int kind, int mat, int sub, float near, float 
         int can_preempt = (sub == 2 || sub == 3) && s->loco_active && s->loco_kind == AUDIO_VCM_ABILITY_WHEEL && s->loco_sub == 1;
         if (!can_preempt && s->wheel_last_ns != 0 && now_ns >= s->wheel_last_ns && now_ns - s->wheel_last_ns < cd) return;
         s->wheel_last_ns = now_ns;
-        float dur = (sub == 2) ? 0.034f : (sub == 0) ? 0.026f : (sub == 3) ? 0.022f : 0.016f;
+        float dur = (sub == 2) ? 0.036f : (sub == 0) ? 0.026f : (sub == 3) ? 0.022f : 0.018f;
         const char *tag = (sub == 2) ? "wheel_confirm" : (sub == 0) ? "wheel_open" : (sub == 3) ? "wheel_close" : "wheel_tick";
         s->loco_active = 1; s->loco_kind = kind; s->loco_sub = sub; s->loco_t = 0.0f; s->loco_dur = dur;
         if (sub == 2) {
-            s->loco_al0 = 0.145f; s->loco_fl0 = 115.0f; s->loco_fl1 = 165.0f; s->loco_tau_l = dur * 0.50f;
-            s->loco_ah0 = 0.245f; s->loco_fh0 = 340.0f; s->loco_fh1 = 480.0f; s->loco_tau_h = dur * 0.44f;
+            s->loco_al0 = 0.175f; s->loco_fl0 = 115.0f; s->loco_fl1 = 165.0f; s->loco_tau_l = dur * 0.50f;
+            s->loco_ah0 = 0.285f; s->loco_fh0 = 340.0f; s->loco_fh1 = 480.0f; s->loco_tau_h = dur * 0.44f;
         } else if (sub == 0) {
-            s->loco_al0 = 0.090f; s->loco_fl0 = 95.0f; s->loco_fl1 = 140.0f; s->loco_tau_l = dur * 0.48f;
-            s->loco_ah0 = 0.170f; s->loco_fh0 = 300.0f; s->loco_fh1 = 430.0f; s->loco_tau_h = dur * 0.42f;
+            s->loco_al0 = 0.105f; s->loco_fl0 = 95.0f; s->loco_fl1 = 140.0f; s->loco_tau_l = dur * 0.48f;
+            s->loco_ah0 = 0.195f; s->loco_fh0 = 300.0f; s->loco_fh1 = 430.0f; s->loco_tau_h = dur * 0.42f;
         } else if (sub == 3) {
-            s->loco_al0 = 0.065f; s->loco_fl0 = 120.0f; s->loco_fl1 = 80.0f; s->loco_tau_l = dur * 0.46f;
-            s->loco_ah0 = 0.115f; s->loco_fh0 = 330.0f; s->loco_fh1 = 210.0f; s->loco_tau_h = dur * 0.40f;
+            s->loco_al0 = 0.075f; s->loco_fl0 = 120.0f; s->loco_fl1 = 80.0f; s->loco_tau_l = dur * 0.46f;
+            s->loco_ah0 = 0.135f; s->loco_fh0 = 330.0f; s->loco_fh1 = 210.0f; s->loco_tau_h = dur * 0.40f;
         } else {
-            s->loco_al0 = 0.055f; s->loco_fl0 = 130.0f; s->loco_fl1 = 175.0f; s->loco_tau_l = dur * 0.44f;
-            s->loco_ah0 = 0.165f; s->loco_fh0 = 390.0f; s->loco_fh1 = 540.0f; s->loco_tau_h = dur * 0.38f;
+            s->loco_al0 = 0.085f; s->loco_fl0 = 130.0f; s->loco_fl1 = 175.0f; s->loco_tau_l = dur * 0.44f;
+            s->loco_ah0 = 0.220f; s->loco_fh0 = 390.0f; s->loco_fh1 = 540.0f; s->loco_tau_h = dur * 0.38f;
         }
         s->loco_l = 1.0f; s->loco_r = 1.0f;
         combat_vcm_log_stage2d(tag, kind, AUDIO_MAT_DEFAULT, s->loco_ah0, 1.0f, 1.0f);
@@ -1397,8 +1407,14 @@ static void combat_vcm_step(int rh_on, float dt, float sr, const float exp_pcm[2
             float rms_h = sqrtf(sq_h / nframes);
             dbg_l_rms[ch] = rms_l; dbg_l_pk[ch] = pk_l;
             dbg_h_rms[ch] = rms_h; dbg_h_pk[ch] = pk_h;
-            float raw_l = (0.60f * rms_l + 0.40f * pk_l) * 9.5f;
-            float raw_h = (0.60f * rms_h + 0.40f * pk_h) * 6.5f;
+            if (exp_voices > 0) {
+                s->exp_near_env = (exp_max_near > s->exp_near_env)
+                    ? exp_max_near
+                    : (s->exp_near_env + 0.25f * (exp_max_near - s->exp_near_env));
+            }
+            float exp_cap = vcm_clampf(vcm_distance_atten(s->exp_near_env, 0.12f, 0.12f, 1.65f) * 1.10f, 0.12f, 1.10f);
+            float raw_l = exp_cap * tanhf(((0.60f * rms_l + 0.40f * pk_l) * 9.5f) / exp_cap);
+            float raw_h = exp_cap * tanhf(((0.60f * rms_h + 0.40f * pk_h) * 6.5f) / exp_cap);
             s->exp_env_l[ch] += (raw_l > s->exp_env_l[ch] ? 0.88f : rel_alpha) * (raw_l - s->exp_env_l[ch]);
             s->exp_env_h[ch] += (raw_h > s->exp_env_h[ch] ? 0.88f : rel_alpha) * (raw_h - s->exp_env_h[ch]);
         }
@@ -2808,7 +2824,7 @@ static int name_has_ci(const char *haystack, const char *needle) {
 
 static int voice_rh(AudioRenderer *r, const Mixer *m, ServerVoice *v, int cc, uint64_t now_ns) {
     uint64_t addr = v->buffers[v->index].address, extra = v->in.extra_address;
-    if (v->rh_seen && v->rh_address == addr && v->rh_extra == extra) return v->rh;
+    if (v->rh_seen && v->rh_address == addr && v->rh_extra == extra && v->played > 0) return v->rh;
     uint32_t crc = 0;
     int raw_rh = audio_cat_lookup_rh(extra, v->in.extra_size, addr, &crc);
     char name[256] = "";
@@ -2865,10 +2881,27 @@ static int voice_rh(AudioRenderer *r, const Mixer *m, ServerVoice *v, int cc, ui
     if (vcm_kind == AUDIO_VCM_NONE && !name[0] && raw_rh == RENHDRUM_SND_HIT && !input_player_bow_recent()) {
         vcm_kind = AUDIO_VCM_HIT;
     }
+    int wheel_st = input_ability_wheel_state();
+    if (vcm_kind == AUDIO_VCM_NONE && wheel_st != 0) {
+        int is_named_ui = name[0] &&
+            !name_has_ci(name, "Vo_") && !name_has_ci(name, "Voice") && !name_has_ci(name, "Bgm_") &&
+            strncmp(name, "Sys_Guts", 8) != 0 && strncmp(name, "Sys_Camera", 10) != 0 &&
+            strncmp(name, "Sys_Map_", 8) != 0 && strncmp(name, "Sys_Item_PuruaSensor", 20) != 0 &&
+            (raw_rh == RENHDRUM_SND_UI || strncmp(name, "Sys_", 4) == 0 || strncmp(name, "UI_", 3) == 0 ||
+             strncmp(name, "PuruaPad_Cursol", 15) == 0 || strncmp(name, "PuruaPad_Decide", 15) == 0 ||
+             strncmp(name, "PuruaPad_Cancel", 15) == 0 || name_has_ci(name, "ShortCut") ||
+             name_has_ci(name, "Ability") || name_has_ci(name, "Ring") || name_has_ci(name, "Wheel"));
+        int is_anon_ui = !name[0] && v->cat != AUDIO_CAT_MUSIC && v->cat != AUDIO_CAT_VOICE &&
+                         !v->buffers[v->index].loop && near >= 0.30f;
+        if (is_named_ui || is_anon_ui) {
+            vcm_kind = AUDIO_VCM_ABILITY_WHEEL;
+        }
+    }
     int is_discrete_oneshot = (vcm_kind == AUDIO_VCM_CLIMB_GRAB || vcm_kind == AUDIO_VCM_HIT ||
                                vcm_kind == AUDIO_VCM_HIT_LIGHT || vcm_kind == AUDIO_VCM_BREAK ||
                                vcm_kind == AUDIO_VCM_GUARD || vcm_kind == AUDIO_VCM_SWING ||
-                               vcm_kind == AUDIO_VCM_UH_GRAB || vcm_kind == AUDIO_VCM_UH_GLUE);
+                               vcm_kind == AUDIO_VCM_UH_GRAB || vcm_kind == AUDIO_VCM_UH_GLUE ||
+                               vcm_kind == AUDIO_VCM_ABILITY_WHEEL);
     int same_stream_voice = (v->rh_seen && v->played > 0 &&
                              (is_discrete_oneshot
                                   ? ((v->rh_address == addr && v->rh_extra == extra) ||
@@ -2933,20 +2966,31 @@ static int voice_rh(AudioRenderer *r, const Mixer *m, ServerVoice *v, int cc, ui
                    strstr(name, "MoveNormal") ? 0x10 : 0x00;
         int is_pl_mount = strstr(name, "_HrsPl_") != NULL ? 0x40 : 0x00;
         vcm_sub = is_pl_mount | gait | part;
-    } else if (vcm_kind == AUDIO_VCM_ABILITY_WHEEL && name[0]) {
-        if (name_has_ci(name, "Decide") || name_has_ci(name, "Confirm") ||
-            name_has_ci(name, "Fix") || name_has_ci(name, "Set") ||
-            name_has_ci(name, "Ok") || name_has_ci(name, "Enter")) {
-            vcm_sub = 2;
-        } else if (name_has_ci(name, "Close") || name_has_ci(name, "Cancel") ||
-                   name_has_ci(name, "End") || name_has_ci(name, "Back") ||
-                   name_has_ci(name, "Hide")) {
-            vcm_sub = 3;
-        } else if (name_has_ci(name, "Open") || name_has_ci(name, "Start") ||
-                   name_has_ci(name, "Show") || name_has_ci(name, "Appear")) {
-            vcm_sub = 0;
+    } else if (vcm_kind == AUDIO_VCM_ABILITY_WHEEL) {
+        if (name[0]) {
+            if (name_has_ci(name, "Decide") || name_has_ci(name, "Confirm") ||
+                name_has_ci(name, "Fix") || name_has_ci(name, "Set") ||
+                name_has_ci(name, "Ok") || name_has_ci(name, "Enter")) {
+                vcm_sub = 2;
+            } else if (name_has_ci(name, "Close") || name_has_ci(name, "Cancel") ||
+                       name_has_ci(name, "End") || name_has_ci(name, "Back") ||
+                       name_has_ci(name, "Hide")) {
+                vcm_sub = 3;
+            } else if (name_has_ci(name, "Open") || name_has_ci(name, "Start") ||
+                       name_has_ci(name, "Show") || name_has_ci(name, "Appear")) {
+                vcm_sub = 0;
+            } else {
+                vcm_sub = 1;
+            }
         } else {
-            vcm_sub = 1;
+            uint64_t wopen = input_ability_wheel_open_ns();
+            if (wheel_st == 2) {
+                vcm_sub = 2;
+            } else if (wopen != 0 && now_ns >= wopen && (now_ns - wopen) < 110000000ull) {
+                vcm_sub = 0;
+            } else {
+                vcm_sub = 1;
+            }
         }
     } else if (vcm_kind == AUDIO_VCM_GLIDE_POP && name[0]) {
         vcm_sub = strstr(name, "UnEquip") ? 2 : strstr(name, "FlapFast") ? 3 : 1;
@@ -3301,7 +3345,7 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
                     if (win > 0.0f) {
                         exp_voices++;
                         if (near > exp_max_near) exp_max_near = near;
-                        float prox = vcm_clampf((near - 0.12f) / 0.45f, 0.35f, 1.25f) * win;
+                        float prox = vcm_distance_atten(near, 0.12f, 0.10f, 1.65f) * win;
                         float gl = pan_l * prox;
                         float gr = pan_r * prox;
                         if (cc == 1) {
