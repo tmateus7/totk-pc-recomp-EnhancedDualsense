@@ -2915,6 +2915,25 @@ static int voice_rh(AudioRenderer *r, const Mixer *m, ServerVoice *v, int cc, ui
     if (vcm_kind == AUDIO_VCM_NONE && !name[0] && raw_rh == RENHDRUM_SND_HIT && !input_player_bow_recent()) {
         vcm_kind = AUDIO_VCM_HIT;
     }
+    int wheel_st = input_ability_wheel_state();
+    if (vcm_kind == AUDIO_VCM_NONE && wheel_st != 0) {
+        int is_wheel_ui = 0;
+        if (name[0]) {
+            is_wheel_ui =
+                !name_has_ci(name, "Vo_") && !name_has_ci(name, "Voice") && !name_has_ci(name, "Bgm_") &&
+                strncmp(name, "Sys_Guts", 8) != 0 && strncmp(name, "Sys_Camera", 10) != 0 &&
+                strncmp(name, "Sys_Map_", 8) != 0 && strncmp(name, "Sys_Item_PuruaSensor", 20) != 0 &&
+                strncmp(name, "Sys_WarpMarker_", 15) != 0 &&
+                (raw_rh == RENHDRUM_SND_UI || strncmp(name, "Sys_", 4) == 0 || strncmp(name, "UI_", 3) == 0 ||
+                 strncmp(name, "PuruaPad_", 9) == 0 || name_has_ci(name, "ShortCut") ||
+                 name_has_ci(name, "Ability") || name_has_ci(name, "Ring") || name_has_ci(name, "Wheel"));
+        } else if (raw_rh == RENHDRUM_SND_UI) {
+            is_wheel_ui = 1;
+        }
+        if (is_wheel_ui) {
+            vcm_kind = AUDIO_VCM_ABILITY_WHEEL;
+        }
+    }
     int is_discrete_oneshot = (vcm_kind == AUDIO_VCM_CLIMB_GRAB || vcm_kind == AUDIO_VCM_HIT ||
                                vcm_kind == AUDIO_VCM_HIT_LIGHT || vcm_kind == AUDIO_VCM_BREAK ||
                                vcm_kind == AUDIO_VCM_GUARD || vcm_kind == AUDIO_VCM_SWING ||
@@ -2985,8 +3004,33 @@ static int voice_rh(AudioRenderer *r, const Mixer *m, ServerVoice *v, int cc, ui
         int is_pl_mount = strstr(name, "_HrsPl_") != NULL ? 0x40 : 0x00;
         vcm_sub = is_pl_mount | gait | part;
     } else if (vcm_kind == AUDIO_VCM_ABILITY_WHEEL) {
-        /* Driven synchronously by input_ability_wheel_step_seq / input_ability_wheel_confirm_seq. */
-        vcm_sub = 0;
+        uint64_t wopen = input_ability_wheel_open_ns();
+        int in_open_grace = (wopen != 0 && now_ns >= wopen && (now_ns - wopen) < 70000000ull);
+        if (name[0]) {
+            if (name_has_ci(name, "Decide") || name_has_ci(name, "Confirm") ||
+                name_has_ci(name, "Fix") || name_has_ci(name, "Set") ||
+                name_has_ci(name, "Ok") || name_has_ci(name, "Enter")) {
+                vcm_sub = (wheel_st == 2 || !in_open_grace) ? 2 : 0;
+            } else if (name_has_ci(name, "Close") || name_has_ci(name, "Cancel") ||
+                       name_has_ci(name, "End") || name_has_ci(name, "Back") ||
+                       name_has_ci(name, "Hide") || name_has_ci(name, "Open") ||
+                       name_has_ci(name, "Start") || name_has_ci(name, "Show") ||
+                       name_has_ci(name, "Appear")) {
+                vcm_sub = 0;
+            } else if (wheel_st == 1 && (!in_open_grace || input_ability_wheel_stick_engaged())) {
+                vcm_sub = 1;
+            } else {
+                vcm_sub = 0;
+            }
+        } else {
+            if (wheel_st == 2) {
+                vcm_sub = 2;
+            } else if (wheel_st == 1 && (!in_open_grace || input_ability_wheel_stick_engaged())) {
+                vcm_sub = 1;
+            } else {
+                vcm_sub = 0;
+            }
+        }
     } else if (vcm_kind == AUDIO_VCM_GLIDE_POP && name[0]) {
         vcm_sub = strstr(name, "UnEquip") ? 2 : strstr(name, "FlapFast") ? 3 : 1;
     } else if (vcm_kind == AUDIO_VCM_GLIDE_WIND && name[0]) {
@@ -3448,7 +3492,9 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
                 int climb_reroute = on_climb &&
                     (v->rh_vcm == AUDIO_VCM_STEP_FAST || v->rh_vcm == AUDIO_VCM_STEP_SLOW ||
                      v->rh_vcm == AUDIO_VCM_STEP_NAKED || v->rh_vcm == AUDIO_VCM_LAND);
-                int gate_ok = (v->rh_vcm == AUDIO_VCM_ABILITY_WHEEL) ? 0
+                int gate_ok = (v->rh_vcm == AUDIO_VCM_ABILITY_WHEEL)
+                                  ? (ui_haptics_ok && input_ability_wheel_state() != 0 &&
+                                     (v->rh_vcm_sub == 1 || v->rh_vcm_sub == 2))
                             : is_ascend_grab ? !ascend_sup
                             : is_fuse_bond ? !rh_suppressed
                             : (vcm_is_swing || vcm_is_loco) ? (input_audio_vcm_gain() > 0.001f) : !rh_suppressed;
@@ -3614,6 +3660,9 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
                                         horse_cand_owned = owned;
                                     }
                                 } else {
+                                    if (trig_kind == AUDIO_VCM_ABILITY_WHEEL && trig_sub == 1) {
+                                        input_ability_wheel_note_highlight();
+                                    }
                                     combat_vcm_trigger_loco_ex(trig_kind, v->rh_vcm_mat, trig_sub, trig_near,
                                                                trig_rms, pk, 1, player_sprinting, rh_now_ns);
                                 }
