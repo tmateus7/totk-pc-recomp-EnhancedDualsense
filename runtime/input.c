@@ -2331,6 +2331,8 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
     __atomic_store_n(&g_buttons_last, b, __ATOMIC_RELAXED);
     {
         static int wheel_prev;
+        static int wheel_l_prev;
+        static uint64_t wheel_l_press_ns;
         static int wheel_sector = -1;
         static int wheel_last_sector = -1;
         static uint64_t wheel_last_node;
@@ -2339,20 +2341,30 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
         static int wheel_a_prev;
         static int wheel_confirmed;
         static uint64_t wheel_open_ns;
+        uint64_t now_ns = kern_now_ns();
         int l_held = (b & (1ull << B_L)) != 0;
         int a_held = (b & (1ull << B_A)) != 0;
         int b_held = (b & (1ull << B_B)) != 0;
+        int dpad_held = (b & ((1ull << B_UP) | (1ull << B_LEFT) | (1ull << B_RIGHT))) != 0;
+        if (l_held && !wheel_l_prev) {
+            wheel_l_press_ns = now_ns;
+        } else if (!l_held) {
+            wheel_l_press_ns = 0;
+        }
+        wheel_l_prev = l_held;
+        int wheel_blocked = menu_is_open() || g_block || menu_cursor_menu() ||
+                            menu_cursor_map() || menu_cursor_dialogue() ||
+                            menu_cursor_strip() || movie_playing() || dpad_held;
         uint64_t wheel_node = 0;
-        int aw = l_held ? menu_cursor_ability_wheel(&wheel_node) : 0;
-        int wheel_screen_ok = (aw == 1) || (aw < 0 && l_held);
-        int wheel_now = l_held && wheel_screen_ok && !menu_is_open() && !g_block &&
-                        !menu_cursor_map() && !menu_cursor_dialogue() && !movie_playing();
-        uint64_t now_ns = kern_now_ns();
+        int aw = (l_held && !wheel_blocked) ? menu_cursor_ability_wheel(&wheel_node) : 0;
+        int l_held_long = l_held && wheel_l_press_ns != 0 && now_ns >= wheel_l_press_ns &&
+                          (now_ns - wheel_l_press_ns) >= 130000000ull;
+        int wheel_now = l_held && !wheel_blocked && (aw == 1 || l_held_long);
         float rx = (float)sr[0] / (float)STICK_MAX;
         float ry = (float)sr[1] / (float)STICK_MAX;
         float mag = sqrtf(rx * rx + ry * ry);
         int cand = -1;
-        if (mag >= 0.34f) {
+        if (mag >= 0.32f) {
             const float two_pi = 6.2831853f;
             const float sec_w = two_pi / 8.0f;
             float ang = atan2f(ry, rx);
@@ -2406,38 +2418,32 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
                 }
             }
             if (!node_stepped) {
-                /* ShortCutMainItem_00 is radial: focus_node may remain null or constant across slices, so always track radial stick sectors. */
-                int fallback_settled = (aw == 1) || (now_ns >= wheel_open_ns && (now_ns - wheel_open_ns) >= 140000000ull);
-                if (mag < 0.18f) {
+                /* Radial wheel stick tracking: works with or without ShortCutMainItem_00 focus_node changes. */
+                if (mag < 0.16f) {
                     wheel_sector = -1;
                 } else if (cand >= 0) {
-                    if (!fallback_settled) {
+                    int accept = (wheel_sector < 0 && cand != wheel_last_sector);
+                    if (!accept && wheel_sector >= 0 && cand != wheel_sector) {
+                        /* Angular hysteresis (~4.5 deg) to prevent boundary chatter while staying crisp on sweeps. */
+                        const float two_pi = 6.2831853f;
+                        const float sec_w = two_pi / 8.0f;
+                        float ang = atan2f(ry, rx);
+                        if (ang < 0.0f) ang += two_pi;
+                        float prev_c = (float)wheel_sector * sec_w;
+                        float diff = ang - prev_c;
+                        if (diff > 3.14159265f) diff -= two_pi;
+                        if (diff < -3.14159265f) diff += two_pi;
+                        if (fabsf(diff) > (0.5f * sec_w + 0.080f)) accept = 1;
+                    }
+                    if (accept) {
                         wheel_sector = cand;
                         wheel_last_sector = cand;
-                    } else {
-                        int accept = (wheel_sector < 0 && cand != wheel_last_sector);
-                        if (!accept && wheel_sector >= 0 && cand != wheel_sector) {
-                            /* Angular hysteresis (~4.5 deg) to prevent boundary chatter while staying crisp on sweeps. */
-                            const float two_pi = 6.2831853f;
-                            const float sec_w = two_pi / 8.0f;
-                            float ang = atan2f(ry, rx);
-                            if (ang < 0.0f) ang += two_pi;
-                            float prev_c = (float)wheel_sector * sec_w;
-                            float diff = ang - prev_c;
-                            if (diff > 3.14159265f) diff -= two_pi;
-                            if (diff < -3.14159265f) diff += two_pi;
-                            if (fabsf(diff) > (0.5f * sec_w + 0.080f)) accept = 1;
-                        }
-                        if (accept) {
-                            wheel_sector = cand;
-                            wheel_last_sector = cand;
-                            wheel_selected = 1;
-                            __atomic_fetch_add(&g_ability_wheel_step_seq, 1u, __ATOMIC_RELEASE);
-                        } else if (!wheel_selected && wheel_sector == cand &&
-                                   now_ns >= wheel_open_ns && (now_ns - wheel_open_ns) >= 25000000ull) {
-                            /* Stick pre-tilted onto a slice during wheel open: mark selected so releasing L confirms cleanly. */
-                            wheel_selected = 1;
-                        }
+                        wheel_selected = 1;
+                        __atomic_fetch_add(&g_ability_wheel_step_seq, 1u, __ATOMIC_RELEASE);
+                    } else if (!wheel_selected && wheel_sector == cand &&
+                               now_ns >= wheel_open_ns && (now_ns - wheel_open_ns) >= 25000000ull) {
+                        /* Stick pre-tilted onto a slice while holding L: mark selected so releasing L confirms cleanly. */
+                        wheel_selected = 1;
                     }
                 }
             }
