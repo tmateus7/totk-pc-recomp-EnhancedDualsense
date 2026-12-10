@@ -2332,21 +2332,28 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
     {
         static int wheel_prev;
         static int wheel_sector = -1;
+        static int wheel_last_sector = -1;
+        static uint64_t wheel_last_node;
+        static int wheel_has_node;
         static int wheel_selected;
+        static int wheel_cancelled;
         static int wheel_a_prev;
         static int wheel_confirmed;
         static uint64_t wheel_open_ns;
         int l_held = (b & (1ull << B_L)) != 0;
         int a_held = (b & (1ull << B_A)) != 0;
-        int sc = l_held ? menu_cursor_shortcut() : 0;
-        int wheel_now = l_held && sc != 0 && !menu_is_open() && !g_block &&
+        int b_held = (b & (1ull << B_B)) != 0;
+        uint64_t wheel_node = 0;
+        int aw = l_held ? menu_cursor_ability_wheel(&wheel_node) : 0;
+        int wheel_screen_ok = (aw == 1) || (aw < 0 && l_held);
+        int wheel_now = l_held && wheel_screen_ok && !menu_is_open() && !g_block &&
                         !menu_cursor_map() && !menu_cursor_dialogue() && !movie_playing();
         uint64_t now_ns = kern_now_ns();
         float rx = (float)sr[0] / (float)STICK_MAX;
         float ry = (float)sr[1] / (float)STICK_MAX;
         float mag = sqrtf(rx * rx + ry * ry);
         int cand = -1;
-        if (mag >= 0.36f) {
+        if (mag >= 0.40f) {
             const float two_pi = 6.2831853f;
             const float sec_w = two_pi / 8.0f;
             float ang = atan2f(ry, rx);
@@ -2357,54 +2364,78 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
             wheel_open_ns = now_ns;
             __atomic_store_n(&g_ability_wheel_open_ns, now_ns, __ATOMIC_RELEASE);
             __atomic_store_n(&g_ability_wheel_active, 1, __ATOMIC_RELEASE);
-            /* Seed initial sector silently if stick was already deflected when L was pressed. */
+            /* Seed initial UI node / stick sector silently so opening the wheel never fires a premature tick. */
+            wheel_last_node = wheel_node;
+            wheel_has_node = (wheel_node != 0);
             wheel_sector = cand;
+            wheel_last_sector = cand;
             wheel_selected = 0;
+            wheel_cancelled = 0;
             wheel_confirmed = 0;
         } else if (!wheel_now && wheel_prev) {
             __atomic_store_n(&g_ability_wheel_rel_ns, now_ns, __ATOMIC_RELEASE);
             __atomic_store_n(&g_ability_wheel_active, 0, __ATOMIC_RELEASE);
-            if (!wheel_confirmed && wheel_selected && !menu_is_open() && !g_block &&
+            if (!wheel_confirmed && !wheel_cancelled && wheel_selected && !menu_is_open() && !g_block &&
                 !menu_cursor_dialogue() && !movie_playing()) {
                 __atomic_fetch_add(&g_ability_wheel_confirm_seq, 1u, __ATOMIC_RELEASE);
             }
             wheel_sector = -1;
+            wheel_last_sector = -1;
+            wheel_last_node = 0;
+            wheel_has_node = 0;
             wheel_selected = 0;
+            wheel_cancelled = 0;
             wheel_confirmed = 0;
         }
         if (wheel_now) {
-            if (a_held && !wheel_a_prev) {
+            if (b_held) wheel_cancelled = 1;
+            if (a_held && !wheel_a_prev && !wheel_cancelled) {
                 wheel_confirmed = 1;
                 __atomic_fetch_add(&g_ability_wheel_confirm_seq, 1u, __ATOMIC_RELEASE);
             }
-            int settled = (now_ns >= wheel_open_ns && (now_ns - wheel_open_ns) >= 65000000ull);
-            if (mag < 0.20f) {
-                wheel_sector = -1;
-            } else if (cand >= 0) {
-                if (!settled) {
-                    /* Track stick silently during open settle window so pressing L never fires a pre-selection tick. */
-                    wheel_sector = cand;
-                } else {
-                    int accept = (wheel_sector < 0);
-                    if (!accept && cand != wheel_sector) {
-                        /* Angular hysteresis (~5 deg) to prevent boundary chatter on transitions. */
-                        const float two_pi = 6.2831853f;
-                        const float sec_w = two_pi / 8.0f;
-                        float ang = atan2f(ry, rx);
-                        if (ang < 0.0f) ang += two_pi;
-                        float prev_c = (float)wheel_sector * sec_w;
-                        float diff = ang - prev_c;
-                        if (diff > 3.14159265f) diff -= two_pi;
-                        if (diff < -3.14159265f) diff += two_pi;
-                        if (fabsf(diff) > (0.5f * sec_w + 0.085f)) accept = 1;
-                    }
-                    if (accept) {
+            int settled = (now_ns >= wheel_open_ns && (now_ns - wheel_open_ns) >= (aw == 1 ? 45000000ull : 140000000ull));
+            if (wheel_node != 0) {
+                if (!wheel_has_node) {
+                    wheel_has_node = 1;
+                    wheel_last_node = wheel_node;
+                } else if (wheel_node != wheel_last_node) {
+                    wheel_last_node = wheel_node;
+                    wheel_selected = 1;
+                    __atomic_fetch_add(&g_ability_wheel_step_seq, 1u, __ATOMIC_RELEASE);
+                } else if (!wheel_selected && settled && cand >= 0) {
+                    wheel_selected = 1;
+                }
+            } else if (!wheel_has_node) {
+                if (mag < 0.22f) {
+                    wheel_sector = -1;
+                } else if (cand >= 0) {
+                    if (!settled) {
+                        /* Track stick silently during open settle window so pressing L never fires a pre-selection tick. */
                         wheel_sector = cand;
-                        wheel_selected = 1;
-                        __atomic_fetch_add(&g_ability_wheel_step_seq, 1u, __ATOMIC_RELEASE);
-                    } else if (!wheel_selected && wheel_sector == cand) {
-                        /* Stick was held on a target sector past settle: mark selected so releasing L confirms cleanly. */
-                        wheel_selected = 1;
+                        wheel_last_sector = cand;
+                    } else {
+                        int accept = (wheel_sector < 0 && cand != wheel_last_sector);
+                        if (!accept && wheel_sector >= 0 && cand != wheel_sector) {
+                            /* Angular hysteresis (~6 deg) to prevent boundary chatter on transitions. */
+                            const float two_pi = 6.2831853f;
+                            const float sec_w = two_pi / 8.0f;
+                            float ang = atan2f(ry, rx);
+                            if (ang < 0.0f) ang += two_pi;
+                            float prev_c = (float)wheel_sector * sec_w;
+                            float diff = ang - prev_c;
+                            if (diff > 3.14159265f) diff -= two_pi;
+                            if (diff < -3.14159265f) diff += two_pi;
+                            if (fabsf(diff) > (0.5f * sec_w + 0.105f)) accept = 1;
+                        }
+                        if (accept) {
+                            wheel_sector = cand;
+                            wheel_last_sector = cand;
+                            wheel_selected = 1;
+                            __atomic_fetch_add(&g_ability_wheel_step_seq, 1u, __ATOMIC_RELEASE);
+                        } else if (!wheel_selected && wheel_sector == cand) {
+                            /* Stick held on a target sector past settle: mark selected so releasing L confirms cleanly. */
+                            wheel_selected = 1;
+                        }
                     }
                 }
             }

@@ -588,6 +588,32 @@ int menu_cursor_shortcut(void) {
 static void main_range(void) {
     if (!main_lo) main_lo = MOD_MAIN_BASE, main_hi = MOD_MAIN_BASE + MAIN_SIZE;
 }
+
+int menu_cursor_ability_wheel(uint64_t *focus_node) {
+    if (focus_node) *focus_node = 0;
+    if (!RT_V143) return -1;
+    main_range();
+    refresh_screen_cache_100ms(plat_now_ms(), 0);
+    int open = cached_screen_open(&wheel_scr, "ShortCutMainItem_00");
+    if (!open) {
+        Focus f = focus_now();
+        if (f.screen) {
+            char nm[48] = "";
+            layout_name(f.screen, nm, sizeof nm);
+            if (!strcmp(nm, "ShortCutMainItem_00")) {
+                wheel_scr = f.screen;
+                open = 1;
+                if (focus_node) *focus_node = f.node;
+            }
+        }
+        return open;
+    }
+    if (focus_node) {
+        Focus f = focus_now();
+        if (f.screen == wheel_scr) *focus_node = f.node;
+    }
+    return 1;
+}
 // nn::ui2d::Pane: its name (+0xb0, 24 characters) and its children, an intrusive list whose links (+0x8 in each
 // child) start at +0x20
 enum { PANE_CHILDREN = 0x20, PANE_LINK = 0x8, PANE_NAME = 0xb0, PANE_NAME_MAX = 24 };

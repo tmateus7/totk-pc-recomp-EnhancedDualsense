@@ -121,6 +121,9 @@ int input_player_verbs(int v[5]);
 int input_player_bow_recent(void);
 // menu_cursor.c: the L ability wheel or a D-pad strip has the focus: 1 / 0, -1 with the menu cursor off (not read)
 int menu_cursor_shortcut(void);
+// menu_cursor.c: L ability wheel (ShortCutMainItem_00) live state independent of TOTK_MENU_CURSOR:
+// 1 when open, 0 when closed, -1 on non-1.4.3. If focus_node is non-NULL, writes the focused BoxCursorNode (0 if none).
+int menu_cursor_ability_wheel(uint64_t *focus_node);
 // menu_cursor.c: the pointer in the game's menus (1.4.3). poll: once per pad read, adds a click's A or B; pointer: a
 // menu has the pointer, so the mouse camera's capture is released
 void menu_cursor_poll(uint64_t *buttons);
