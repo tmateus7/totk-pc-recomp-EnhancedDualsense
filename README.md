@@ -44,6 +44,10 @@ Available when HD Rumble and Extended Haptics are active (switchable live):
 - All controller and RenHDrum settings are persisted directly in `totk.ini` (no separate `renhdrum.ini` is generated).
 - **TotK Setup (`--renhdrum`)** includes an optional **Download RenHDrum HD Rumble (`renhdrum.dll`)** checkbox to fetch `RenHDrum v0.7.2` from GitHub during installation (while keeping any existing `renhdrum.dll` in your install folder).
 
+## Known Issues (`enhanced-alpha-1`)
+
+- **L Ability Wheel (`L` Wheel) haptics timing/sync:** Radial sector ticks can occasionally trigger slightly ahead of the visual highlight transition or feel out of sync with the UI cursor during fast wheel navigation (to be revisited in a future pass).
+
 ## Credits & Licenses
 
 - **[TotK Recomp](https://github.com/valentderah/totk-pc-recomp)** — upstream static recompilation project (MIT)
