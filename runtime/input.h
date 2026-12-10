@@ -140,6 +140,8 @@ int menu_cursor_strip(void);
 int menu_cursor_camera(void);
 // Cutscene / fade / dialogue / menu / hidden-HUD non-playable state detected from 1.4.3 ScreenMgr (0 on older builds).
 int menu_cursor_nonplay(void);
+// Autobuild overlay (AutoBuilder_00) is open (0 on older builds). Works even when TOTK_MENU_CURSOR=0.
+int menu_cursor_autobuild(void);
 // menu_cursor.c, the game's menus by name for quicksave.c (game thread, 1.4.3): a screen of that layout is open; the
 // screen with the focus box (its layout name) and the focused node, 0 with none; the focused screen's shown button of
 // parts layout parts with root pane root (usable_out: it can be pressed), 0 none; the load list's first entry with a

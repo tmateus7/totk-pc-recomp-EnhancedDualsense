@@ -352,6 +352,7 @@ static volatile int32_t g_menu;      // a menu screen has the focus box, from ei
 static volatile int32_t g_strip;     // a D-pad strip's screen is open (the scroll wheel's steps along it)
 static volatile int32_t g_camera;    // the Purah Pad's camera is open (the scroll wheel zooms it)
 static volatile int32_t g_nonplay;   // 1.4.3 cutscene / fade / dialogue / menu / hidden HUD
+static volatile int32_t g_autobuild; // 1.4.3 Autobuild (AutoBuilder_00) open
 
 int menu_cursor_pointer(void) { return __atomic_load_n(&g_pointer, __ATOMIC_RELAXED); }
 int menu_cursor_map(void) { return __atomic_load_n(&g_map, __ATOMIC_RELAXED); }
@@ -360,6 +361,7 @@ int menu_cursor_menu(void) { return __atomic_load_n(&g_menu, __ATOMIC_RELAXED); 
 int menu_cursor_strip(void) { return __atomic_load_n(&g_strip, __ATOMIC_RELAXED); }
 int menu_cursor_camera(void) { return __atomic_load_n(&g_camera, __ATOMIC_RELAXED); }
 int menu_cursor_nonplay(void) { return __atomic_load_n(&g_nonplay, __ATOMIC_RELAXED); }
+int menu_cursor_autobuild(void) { return __atomic_load_n(&g_autobuild, __ATOMIC_RELAXED); }
 
 static void update_nonplay_state(uint64_t now) {
     if (!RT_V143) {
@@ -401,6 +403,7 @@ static void update_nonplay_state(uint64_t now) {
     }
     int nonplay = load_fade || event_fade || msg || pouch || app_bg || focus_menu ||
                   (hud_ever_seen && !hud_open && !gameplay_overlay);
+    __atomic_store_n(&g_autobuild, autobuild, __ATOMIC_RELAXED);
     __atomic_store_n(&g_nonplay, nonplay, __ATOMIC_RELAXED);
 }
 
