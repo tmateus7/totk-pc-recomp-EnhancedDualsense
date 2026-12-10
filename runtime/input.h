@@ -256,9 +256,6 @@ uint64_t input_ability_wheel_open_ns(void);
 // Monotonic counters incremented on each L Ability Wheel sector step and on selection confirmation. Any thread.
 uint32_t input_ability_wheel_step_seq(void);
 uint32_t input_ability_wheel_confirm_seq(void);
-// Record a game-confirmed L Ability Wheel highlight transition (from audio_mixer.c) and query stick engagement.
-void input_ability_wheel_note_highlight(void);
-int input_ability_wheel_stick_engaged(void);
 // Combined 0..1 gain for audio-driven VCM (0 during cutscenes/Vanilla/active Switch HD Rumble, smooth release after).
 float input_audio_vcm_gain(void);
 // Shut down input and release controllers cleanly before plat_exit (ExitProcess skips atexit). Idempotent.

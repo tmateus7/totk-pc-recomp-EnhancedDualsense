@@ -999,33 +999,39 @@ static int ds_in_nonplay(const InputGameplayState *gs) {
 
 static int can_use_bow_draw_state(const InputGameplayState *gs, int ctx) {
     if (ds_in_nonplay(gs)) return 0;
-    if (ctx == INPUT_CAM_SCOPE || ctx == INPUT_CAM_ABILITY ||
-        ctx == INPUT_CAM_ULTRAHAND_OBJECT || ctx == INPUT_CAM_MENU_WHEEL || menu_cursor_strip())
-        return 0;
     uint32_t f = gs->flags;
     if (!(f & INPUT_PLAYER_FOUND)) return 0;
     if (!(f & INPUT_PLAYER_BOW_EQUIPPED) || gs->bow_hp == 0) return 0;
-    if (f & (INPUT_PLAYER_NON_BOW_ACTION | INPUT_PLAYER_ABILITY | INPUT_PLAYER_FUSE_AIM | INPUT_PLAYER_IN_EVENT))
+    int bow_live = (f & (INPUT_PLAYER_BOW_DRAWN | INPUT_PLAYER_BOW_USING |
+                         INPUT_PLAYER_BOW_CHARGING | INPUT_PLAYER_BOW_HAND)) != 0;
+    if (ctx == INPUT_CAM_SCOPE || ctx == INPUT_CAM_ULTRAHAND_OBJECT || ctx == INPUT_CAM_MENU_WHEEL || menu_cursor_strip())
         return 0;
+    if (!bow_live && ctx == INPUT_CAM_ABILITY) return 0;
+    if (f & (INPUT_PLAYER_NON_BOW_ACTION | INPUT_PLAYER_IN_EVENT)) return 0;
+    if (!bow_live && (f & (INPUT_PLAYER_ABILITY | INPUT_PLAYER_FUSE_AIM))) return 0;
     return 1;
 }
 
 static int can_use_shield_guard_state(const InputGameplayState *gs, int ctx) {
     if (ds_in_nonplay(gs)) return 0;
-    if (ctx == INPUT_CAM_VEHICLE || ctx == INPUT_CAM_SCOPE || ctx == INPUT_CAM_ABILITY ||
-        ctx == INPUT_CAM_ULTRAHAND_OBJECT || ctx == INPUT_CAM_MENU_WHEEL || menu_cursor_strip())
-        return 0;
     uint32_t f = gs->flags;
     if (!(f & INPUT_PLAYER_FOUND)) return 0;
     if (!(f & INPUT_PLAYER_SHIELD_EQUIPPED) || gs->shield_hp == 0) return 0;
+    int shield_live = (f & (INPUT_PLAYER_SHIELD_GUARD | INPUT_PLAYER_SHIELD_DRAWN |
+                            INPUT_PLAYER_SHIELD_PARRY | INPUT_PLAYER_SHIELD_IMPACT)) != 0;
+    if (ctx == INPUT_CAM_VEHICLE || ctx == INPUT_CAM_SCOPE || ctx == INPUT_CAM_ULTRAHAND_OBJECT ||
+        ctx == INPUT_CAM_MENU_WHEEL || menu_cursor_strip())
+        return 0;
+    if (!shield_live && ctx == INPUT_CAM_ABILITY) return 0;
     if (f & (INPUT_PLAYER_BOW_HAND | INPUT_PLAYER_BOW_DRAWN |
              INPUT_PLAYER_BOW_USING | INPUT_PLAYER_BOW_CHARGING |
              INPUT_PLAYER_TWO_HAND_WEAPON | INPUT_PLAYER_AIRBORNE |
              INPUT_PLAYER_NON_SHIELD_ACTION | INPUT_PLAYER_AIRBORNE_BOW |
-             INPUT_PLAYER_ABILITY | INPUT_PLAYER_FUSE_AIM | INPUT_PLAYER_SHIELD_SURF |
-             INPUT_PLAYER_GLIDING | INPUT_PLAYER_FAST_DIVE | INPUT_PLAYER_SURF_AIRBORNE |
+             INPUT_PLAYER_SHIELD_SURF | INPUT_PLAYER_GLIDING |
+             INPUT_PLAYER_FAST_DIVE | INPUT_PLAYER_SURF_AIRBORNE |
              INPUT_PLAYER_IN_EVENT))
         return 0;
+    if (!shield_live && (f & (INPUT_PLAYER_ABILITY | INPUT_PLAYER_FUSE_AIM))) return 0;
     return 1;
 }
 
@@ -1917,7 +1923,27 @@ static void ds_parts15_step_locked(uint64_t now_ns, int16_t raw_l2, int16_t raw_
         }
     }
 
-    int fuse_aim = (pstate & INPUT_PLAYER_FUSE_AIM) != 0 && !(gev & INPUT_EVENT_FUSE_ATTACH);
+    int shield_live = (pstate & (INPUT_PLAYER_SHIELD_GUARD | INPUT_PLAYER_SHIELD_DRAWN |
+                                 INPUT_PLAYER_SHIELD_PARRY | INPUT_PLAYER_SHIELD_IMPACT)) != 0;
+    int bow_live = (pstate & (INPUT_PLAYER_BOW_DRAWN | INPUT_PLAYER_BOW_USING |
+                              INPUT_PLAYER_BOW_CHARGING | INPUT_PLAYER_BOW_HAND)) != 0;
+    static int ds_ability_was_active;
+    int ability_now = (ctx == INPUT_CAM_ABILITY || ctx == INPUT_CAM_ULTRAHAND_OBJECT ||
+                       (pstate & (INPUT_PLAYER_ABILITY | INPUT_PLAYER_FUSE_AIM)) != 0) &&
+                      !shield_live && !bow_live;
+    if (ds_ability_was_active && !ability_now) {
+        /* Ability just ended or was cancelled into shield/bow: force clean trigger re-sync. */
+        ds_bow_recover_until_ms = 0;
+        restore_force[0] |= RH_TRIG_F_FORCE_OFF | RH_TRIG_F_FRESH;
+        restore_force[1] |= RH_TRIG_F_FORCE_OFF | RH_TRIG_F_FRESH;
+        if (!adaptive_on && trig_vib_on) {
+            rh_trigger_mute_tri(0, 0);
+            rh_trigger_mute_tri(1, 0);
+        }
+    }
+    ds_ability_was_active = ability_now;
+
+    int fuse_aim = (pstate & INPUT_PLAYER_FUSE_AIM) != 0 && !(gev & INPUT_EVENT_FUSE_ATTACH) && !shield_live && !bow_live;
     if (adaptive_on && fuse_aim && fuse_aim_route != 0) {
         float fuse_lvl = fminf(1.0f, 0.55f * scale);
         for (int s = 0; s < 2; s++) {
@@ -1939,7 +1965,11 @@ static void ds_parts15_step_locked(uint64_t now_ns, int16_t raw_l2, int16_t raw_
         if (!(gev & INPUT_EVENT_FUSE_ATTACH)) {
             for (int s = 0; s < 2; s++) {
                 if (!(fuse_aim_route >> s & 1u) || ds_pulse_until_ms[s]) continue;
-                ds_send_preset(s, RENHDRUM_TRIG_OFF, 0.0f, RH_TRIG_F_FORCE_OFF, now_ms);
+                if (want_id[s] == RENHDRUM_TRIG_OFF) {
+                    ds_send_preset(s, RENHDRUM_TRIG_OFF, 0.0f, RH_TRIG_F_FORCE_OFF, now_ms);
+                } else {
+                    restore_force[s] |= RH_TRIG_F_FORCE_OFF | RH_TRIG_F_FRESH;
+                }
             }
             static int logged_fuse_cancel;
             if (logged_fuse_cancel < 20) {
@@ -2207,8 +2237,6 @@ int input_pad_stick_percent(double pct[2]) {
 
 static uint64_t g_buttons_last;   // the merged buttons of the last poll (input_buttons_last)
 static int g_ability_wheel_active;
-static int g_ability_wheel_highlighted;
-static int g_ability_wheel_stick_engaged;
 static uint64_t g_ability_wheel_open_ns, g_ability_wheel_rel_ns;
 static uint32_t g_ability_wheel_step_seq, g_ability_wheel_confirm_seq;
 
@@ -2335,6 +2363,9 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
         static int wheel_prev;
         static int wheel_l_prev;
         static uint64_t wheel_l_press_ns;
+        static int wheel_sector = -1;
+        static int wheel_last_sector = -1;
+        static int wheel_selected;
         static int wheel_cancelled;
         static int wheel_a_prev;
         static int wheel_confirmed;
@@ -2354,36 +2385,73 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
                             menu_cursor_strip() || movie_playing() || dpad_held;
         int aw = (l_held && !wheel_blocked) ? menu_cursor_ability_wheel(NULL) : 0;
         int l_held_long = l_held && wheel_l_press_ns != 0 && now_ns >= wheel_l_press_ns &&
-                          (now_ns - wheel_l_press_ns) >= 100000000ull;
+                          (now_ns - wheel_l_press_ns) >= 110000000ull;
         int wheel_now = l_held && !wheel_blocked && (aw == 1 || l_held_long);
         float rx = (float)sr[0] / (float)STICK_MAX;
         float ry = (float)sr[1] / (float)STICK_MAX;
         float mag = sqrtf(rx * rx + ry * ry);
+        int cand = -1;
+        /* Require clear radial engagement (>= 0.52) matching TotK's wheel highlight ring so light rim movement never ticks. */
+        if (mag >= 0.52f) {
+            const float two_pi = 6.2831853f;
+            const float sec_w = two_pi / 8.0f;
+            float ang = atan2f(ry, rx);
+            if (ang < 0.0f) ang += two_pi;
+            cand = (int)((ang + 0.5f * sec_w) / sec_w) & 7;
+        }
         if (wheel_now && !wheel_prev) {
             __atomic_store_n(&g_ability_wheel_open_ns, now_ns, __ATOMIC_RELEASE);
             __atomic_store_n(&g_ability_wheel_active, 1, __ATOMIC_RELEASE);
-            __atomic_store_n(&g_ability_wheel_highlighted, 0, __ATOMIC_RELEASE);
-            __atomic_store_n(&g_ability_wheel_stick_engaged, (mag >= 0.45f) ? 1 : 0, __ATOMIC_RELEASE);
+            /* Seed initial sector silently so opening the wheel never fires a premature tick;
+             * if stick is already firmly aimed onto a slice when the wheel opens, mark selected so releasing L confirms cleanly. */
+            wheel_sector = cand;
+            wheel_last_sector = cand;
+            wheel_selected = (cand >= 0) ? 1 : 0;
             wheel_cancelled = 0;
             wheel_confirmed = 0;
         } else if (!wheel_now && wheel_prev) {
             __atomic_store_n(&g_ability_wheel_rel_ns, now_ns, __ATOMIC_RELEASE);
             __atomic_store_n(&g_ability_wheel_active, 0, __ATOMIC_RELEASE);
-            __atomic_store_n(&g_ability_wheel_stick_engaged, 0, __ATOMIC_RELEASE);
-            int had_hl = __atomic_exchange_n(&g_ability_wheel_highlighted, 0, __ATOMIC_ACQ_REL);
-            if (!wheel_confirmed && !wheel_cancelled && (had_hl || mag >= 0.48f) && !menu_is_open() && !g_block &&
+            if (!wheel_confirmed && !wheel_cancelled && wheel_selected && !menu_is_open() && !g_block &&
                 !menu_cursor_dialogue() && !movie_playing()) {
                 __atomic_fetch_add(&g_ability_wheel_confirm_seq, 1u, __ATOMIC_RELEASE);
             }
+            wheel_sector = -1;
+            wheel_last_sector = -1;
+            wheel_selected = 0;
             wheel_cancelled = 0;
             wheel_confirmed = 0;
         }
         if (wheel_now) {
-            __atomic_store_n(&g_ability_wheel_stick_engaged, (mag >= 0.45f) ? 1 : 0, __ATOMIC_RELEASE);
             if (b_held) wheel_cancelled = 1;
             if (a_held && !wheel_a_prev && !wheel_cancelled) {
                 wheel_confirmed = 1;
                 __atomic_fetch_add(&g_ability_wheel_confirm_seq, 1u, __ATOMIC_RELEASE);
+            }
+            /* Continuous radial 8-sector stick tracking for deliberate ability cycling and circular rotation. */
+            if (mag < 0.30f) {
+                wheel_sector = -1;
+            } else if (cand >= 0) {
+                int accept = (wheel_sector < 0 && cand != wheel_last_sector);
+                if (!accept && wheel_sector >= 0 && cand != wheel_sector) {
+                    /* Angular hysteresis (~5 deg) prevents boundary chatter while keeping circular spins continuous. */
+                    const float two_pi = 6.2831853f;
+                    const float sec_w = two_pi / 8.0f;
+                    float ang = atan2f(ry, rx);
+                    if (ang < 0.0f) ang += two_pi;
+                    float prev_c = (float)wheel_sector * sec_w;
+                    float diff = ang - prev_c;
+                    if (diff > 3.14159265f) diff -= two_pi;
+                    if (diff < -3.14159265f) diff += two_pi;
+                    if (fabsf(diff) > (0.5f * sec_w + 0.085f)) accept = 1;
+                }
+                if (accept) {
+                    wheel_sector = cand;
+                    wheel_last_sector = cand;
+                    wheel_selected = 1;
+                    wheel_confirmed = 0;
+                    __atomic_fetch_add(&g_ability_wheel_step_seq, 1u, __ATOMIC_RELEASE);
+                }
             }
         }
         wheel_a_prev = a_held;
@@ -2669,14 +2737,6 @@ uint32_t input_ability_wheel_step_seq(void) {
 
 uint32_t input_ability_wheel_confirm_seq(void) {
     return __atomic_load_n(&g_ability_wheel_confirm_seq, __ATOMIC_ACQUIRE);
-}
-
-void input_ability_wheel_note_highlight(void) {
-    __atomic_store_n(&g_ability_wheel_highlighted, 1, __ATOMIC_RELEASE);
-}
-
-int input_ability_wheel_stick_engaged(void) {
-    return __atomic_load_n(&g_ability_wheel_stick_engaged, __ATOMIC_ACQUIRE);
 }
 
 float input_audio_vcm_gain(void) {
