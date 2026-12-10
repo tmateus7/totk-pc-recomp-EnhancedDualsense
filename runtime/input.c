@@ -2334,7 +2334,6 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
         static int wheel_sector = -1;
         static int wheel_last_sector = -1;
         static uint64_t wheel_last_node;
-        static int wheel_has_node;
         static int wheel_selected;
         static int wheel_cancelled;
         static int wheel_a_prev;
@@ -2353,7 +2352,7 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
         float ry = (float)sr[1] / (float)STICK_MAX;
         float mag = sqrtf(rx * rx + ry * ry);
         int cand = -1;
-        if (mag >= 0.40f) {
+        if (mag >= 0.34f) {
             const float two_pi = 6.2831853f;
             const float sec_w = two_pi / 8.0f;
             float ang = atan2f(ry, rx);
@@ -2366,7 +2365,6 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
             __atomic_store_n(&g_ability_wheel_active, 1, __ATOMIC_RELEASE);
             /* Seed initial UI node / stick sector silently so opening the wheel never fires a premature tick. */
             wheel_last_node = wheel_node;
-            wheel_has_node = (wheel_node != 0);
             wheel_sector = cand;
             wheel_last_sector = cand;
             wheel_selected = 0;
@@ -2382,7 +2380,6 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
             wheel_sector = -1;
             wheel_last_sector = -1;
             wheel_last_node = 0;
-            wheel_has_node = 0;
             wheel_selected = 0;
             wheel_cancelled = 0;
             wheel_confirmed = 0;
@@ -2393,30 +2390,34 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
                 wheel_confirmed = 1;
                 __atomic_fetch_add(&g_ability_wheel_confirm_seq, 1u, __ATOMIC_RELEASE);
             }
-            int settled = (now_ns >= wheel_open_ns && (now_ns - wheel_open_ns) >= (aw == 1 ? 45000000ull : 140000000ull));
+            int node_stepped = 0;
             if (wheel_node != 0) {
-                if (!wheel_has_node) {
-                    wheel_has_node = 1;
+                if (wheel_last_node == 0) {
                     wheel_last_node = wheel_node;
                 } else if (wheel_node != wheel_last_node) {
                     wheel_last_node = wheel_node;
                     wheel_selected = 1;
+                    node_stepped = 1;
+                    if (cand >= 0) {
+                        wheel_sector = cand;
+                        wheel_last_sector = cand;
+                    }
                     __atomic_fetch_add(&g_ability_wheel_step_seq, 1u, __ATOMIC_RELEASE);
-                } else if (!wheel_selected && settled && cand >= 0) {
-                    wheel_selected = 1;
                 }
-            } else if (!wheel_has_node) {
-                if (mag < 0.22f) {
+            }
+            if (!node_stepped) {
+                /* ShortCutMainItem_00 is radial: focus_node may remain null or constant across slices, so always track radial stick sectors. */
+                int fallback_settled = (aw == 1) || (now_ns >= wheel_open_ns && (now_ns - wheel_open_ns) >= 140000000ull);
+                if (mag < 0.18f) {
                     wheel_sector = -1;
                 } else if (cand >= 0) {
-                    if (!settled) {
-                        /* Track stick silently during open settle window so pressing L never fires a pre-selection tick. */
+                    if (!fallback_settled) {
                         wheel_sector = cand;
                         wheel_last_sector = cand;
                     } else {
                         int accept = (wheel_sector < 0 && cand != wheel_last_sector);
                         if (!accept && wheel_sector >= 0 && cand != wheel_sector) {
-                            /* Angular hysteresis (~6 deg) to prevent boundary chatter on transitions. */
+                            /* Angular hysteresis (~4.5 deg) to prevent boundary chatter while staying crisp on sweeps. */
                             const float two_pi = 6.2831853f;
                             const float sec_w = two_pi / 8.0f;
                             float ang = atan2f(ry, rx);
@@ -2425,15 +2426,16 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
                             float diff = ang - prev_c;
                             if (diff > 3.14159265f) diff -= two_pi;
                             if (diff < -3.14159265f) diff += two_pi;
-                            if (fabsf(diff) > (0.5f * sec_w + 0.105f)) accept = 1;
+                            if (fabsf(diff) > (0.5f * sec_w + 0.080f)) accept = 1;
                         }
                         if (accept) {
                             wheel_sector = cand;
                             wheel_last_sector = cand;
                             wheel_selected = 1;
                             __atomic_fetch_add(&g_ability_wheel_step_seq, 1u, __ATOMIC_RELEASE);
-                        } else if (!wheel_selected && wheel_sector == cand) {
-                            /* Stick held on a target sector past settle: mark selected so releasing L confirms cleanly. */
+                        } else if (!wheel_selected && wheel_sector == cand &&
+                                   now_ns >= wheel_open_ns && (now_ns - wheel_open_ns) >= 25000000ull) {
+                            /* Stick pre-tilted onto a slice during wheel open: mark selected so releasing L confirms cleanly. */
                             wheel_selected = 1;
                         }
                     }

@@ -593,7 +593,6 @@ int menu_cursor_ability_wheel(uint64_t *focus_node) {
     if (focus_node) *focus_node = 0;
     if (!RT_V143) return -1;
     main_range();
-    refresh_screen_cache_100ms(plat_now_ms(), 0);
     int open = cached_screen_open(&wheel_scr, "ShortCutMainItem_00");
     if (!open) {
         Focus f = focus_now();
@@ -602,11 +601,31 @@ int menu_cursor_ability_wheel(uint64_t *focus_node) {
             layout_name(f.screen, nm, sizeof nm);
             if (!strcmp(nm, "ShortCutMainItem_00")) {
                 wheel_scr = f.screen;
-                open = 1;
                 if (focus_node) *focus_node = f.node;
+                return 1;
             }
         }
-        return open;
+        if (!wheel_scr) {
+            uint64_t sm = screen_mgr();
+            if (sm) {
+                int32_t n = (int32_t)rd32(sm + SM_COUNT);
+                uint64_t arr = rd64(sm + SM_SCREENS);
+                if (n > 0 && n <= 1024 && ok_at(arr, 8ull * (uint64_t)n)) {
+                    for (int32_t i = 0; i < n; i++) {
+                        uint64_t scr = rd64(arr + 8ull * (uint64_t)i);
+                        if (!game_object(scr, SCR_REQUEST + 1) || rd8(scr + SCR_STATE) != SCR_OPENED) continue;
+                        char nm[48];
+                        layout_name(scr, nm, sizeof nm);
+                        if (!strcmp(nm, "ShortCutMainItem_00")) {
+                            wheel_scr = scr;
+                            open = 1;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if (!open) return 0;
     }
     if (focus_node) {
         Focus f = focus_now();

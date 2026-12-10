@@ -987,7 +987,7 @@ static void combat_vcm_trigger_2d(int kind, int mat, int sub, float near, float 
                 return;
             }
             if (s->wheel_last_ns != 0 && now_ns >= s->wheel_last_ns &&
-                now_ns - s->wheel_last_ns < 45000000ull) {
+                now_ns - s->wheel_last_ns < 30000000ull) {
                 return;
             }
             s->wheel_last_ns = now_ns;
