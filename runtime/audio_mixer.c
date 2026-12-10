@@ -650,7 +650,8 @@ static void combat_vcm_log_stage2d(const char *tag, int kind, int mat, float lev
     static uint64_t dbg_2d_ns[5];
     static int dbg_2d_n[5];
     uint64_t now = kern_now_ns();
-    if (dbg_2d_n[slot] < 45 && (now < dbg_2d_ns[slot] || now - dbg_2d_ns[slot] >= gap)) {
+    int cap = (slot == 4) ? 120 : 45;
+    if (dbg_2d_n[slot] < cap && (now < dbg_2d_ns[slot] || now - dbg_2d_ns[slot] >= gap)) {
         dbg_2d_ns[slot] = now;
         dbg_2d_n[slot]++;
         rt_log("[rh vcm dbg] 2d %s vcm=%s mat=%s lvl=%.2f lr=(%.2f,%.2f)",
@@ -970,7 +971,7 @@ static void combat_vcm_trigger_2d(int kind, int mat, int sub, float near, float 
         if (sub == 0 || sub == 3) return;
         if (sub == 2) {
             if (s->wheel_confirm_ns != 0 && now_ns >= s->wheel_confirm_ns &&
-                now_ns - s->wheel_confirm_ns < 120000000ull) {
+                now_ns - s->wheel_confirm_ns < 80000000ull) {
                 return;
             }
             s->wheel_confirm_ns = now_ns;
@@ -983,11 +984,11 @@ static void combat_vcm_trigger_2d(int kind, int mat, int sub, float near, float 
             combat_vcm_log_stage2d("wheel_confirm", kind, AUDIO_MAT_DEFAULT, s->loco_ah0, 1.0f, 1.0f);
         } else {
             if (s->wheel_confirm_ns != 0 && now_ns >= s->wheel_confirm_ns &&
-                now_ns - s->wheel_confirm_ns < 120000000ull) {
+                now_ns - s->wheel_confirm_ns < 80000000ull) {
                 return;
             }
             if (s->wheel_last_ns != 0 && now_ns >= s->wheel_last_ns &&
-                now_ns - s->wheel_last_ns < 30000000ull) {
+                now_ns - s->wheel_last_ns < 18000000ull) {
                 return;
             }
             s->wheel_last_ns = now_ns;
