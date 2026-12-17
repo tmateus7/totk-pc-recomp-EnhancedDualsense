@@ -1,6 +1,6 @@
 # TotK Recomp — HD Rumble & DualSense Haptics (Experimental)
 
-An experimental fork of [TotK Recomp](https://github.com/valentderah/totk-pc-recomp) (`0.5.2`) integrating [RenHDrum](https://github.com/trzz1214/RenHDrum) `v0.7.2` HD Rumble, audio-driven DualSense VCM haptics, game-reactive adaptive triggers, independent subsystem toggles, and controller speaker routing.
+An experimental fork of [TotK Recomp](https://github.com/valentderah/totk-pc-recomp) (`0.5.3`) integrating [RenHDrum](https://github.com/trzz1214/RenHDrum) `v0.8.0` HD Rumble, audio-driven DualSense VCM haptics, game-reactive adaptive triggers, independent subsystem toggles, and controller speaker routing.
 
 > [!NOTE]
 > **Work in progress / AI-assisted.** These changes are pending and under active testing. Please do not report issues from this fork to upstream TotK Recomp or RenHDrum.
@@ -9,7 +9,7 @@ An experimental fork of [TotK Recomp](https://github.com/valentderah/totk-pc-rec
 
 ## What this fork adds
 
-### Authentic HD Rumble (RenHDrum v0.7.2)
+### Authentic HD Rumble (RenHDrum v0.8.0)
 Integrates `renhdrum.dll` / `librenhdrum.so` for native Switch HD Rumble translation and controller-specific haptics (`hd_rumble = 1` by default, with live fallback to built-in two-motor rumble):
 - **Nintendo Switch Pro / Switch 2 Pro** (USB and Bluetooth, with Detailed 5 ms / Compatible modes)
 - **Sony DualSense** (VCM HD Haptics / HD Haptics+, adaptive triggers, and controller speaker over USB and Bluetooth)
@@ -37,12 +37,12 @@ Available when HD Rumble and Extended Haptics are active (switchable live):
 - **`Game + Controller` (`both`, default):** Plays routed effects—such as Purah Pad, Zonai abilities (Ultrahand, Fuse, Recall, Ascend, Autobuild), and low-battery alerts—on both game audio and the controller speaker.
 - **`Controller Only` (`controller`):** Sends routed effects exclusively to the controller speaker, automatically falling back to game audio if headphones are connected or speaker volume is `0`.
 - **`Game Only` (`game`):** Keeps all audio on the main game output.
-- Includes `RenHDrum` `0.7.2` 2× speaker gain compensation with smooth soft-limiting, plus live **Controller speaker preset** (`Minimal` / `Standard` / `Extended`) and **Controller speaker volume** (`0`–`200%`).
+- Includes `RenHDrum` `0.8.0` speaker gain compensation with smooth soft-limiting, plus live **Controller speaker preset** (`Minimal` / `Standard` / `Extended`) and **Controller speaker volume** (`0`–`200%`).
 
 ### In-Game Controls Menu & Setup
-- The **F1 Controls** menu adds live controls for `HD Rumble`, `Enhanced haptics`, independent subsystem toggles, `Controller speaker`, `Rumble type` (`Standard` / `HD Haptics` / `HD Haptics+`), active-controller `Advanced` settings, `Other controllers` for 2+ controller setups, and a live haptic test.
+- The **F1 Controls** menu adds live controls for `HD Rumble`, `Enhanced haptics`, independent subsystem toggles, `Controller speaker`, `Rumble type` (`Standard` / `HD Haptics` / `HD Haptics+`), active-controller `Advanced` settings, `Other controllers` for 2+ controller setups, and a live haptic test—localized across all 12 in-game menu languages.
 - All controller and RenHDrum settings are persisted directly in `totk.ini` (no separate `renhdrum.ini` is generated).
-- **TotK Setup (`--renhdrum`)** includes an optional **Download RenHDrum HD Rumble (`renhdrum.dll`)** checkbox to fetch `RenHDrum v0.7.2` from GitHub during installation (while keeping any existing `renhdrum.dll` in your install folder).
+- **TotK Setup (`--renhdrum`)** includes an optional **Download RenHDrum HD Rumble** checkbox to fetch pinned `RenHDrum v0.8.0` (`renhdrum.dll` on Windows, `librenhdrum.so` on Linux) from GitHub during installation (while keeping any existing library in your install folder).
 
 ## Known Issues (`enhanced-alpha-1`)
 
@@ -51,7 +51,7 @@ Available when HD Rumble and Extended Haptics are active (switchable live):
 ## Credits & Licenses
 
 - **[TotK Recomp](https://github.com/valentderah/totk-pc-recomp)** — upstream static recompilation project (MIT)
-- **[RenHDrum](https://github.com/trzz1214/RenHDrum)** v0.7.2 by Three-Dola — HD Rumble and DualSense haptics library (MIT OR Apache-2.0)
+- **[RenHDrum](https://github.com/trzz1214/RenHDrum)** v0.8.0 by Three-Dola — HD Rumble and DualSense haptics library (MIT OR Apache-2.0)
   - UI and TotK HD Haptics+ integration based on [RenHDrum TotK HD Haptics+ integration](https://github.com/trzz1214/RenHDrum/blob/main/docs/integration/totk-hd-haptics-plus-changes.md)
 
 See [THIRD_PARTY_NOTICES.md](https://github.com/tmateus7/totk-pc-recomp-EnhancedDualsense/blob/feat/dualsense-enhanced-haptics/THIRD_PARTY_NOTICES.md) and [LICENSE](https://github.com/tmateus7/totk-pc-recomp-EnhancedDualsense/blob/feat/dualsense-enhanced-haptics/LICENSE) for full license details. TotK Recomp is an independent, non-commercial fan project, not affiliated with or endorsed by Nintendo.

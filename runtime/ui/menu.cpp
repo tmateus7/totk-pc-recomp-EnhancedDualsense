@@ -33,6 +33,7 @@ static int g_font_bad;
 #include "ui/amiibo_page.h"
 #include "ui/binds_page.h"
 #include "ui/option_rows.h"
+#include "ui/updates.h"
 
 extern "C" {
 #include "amiibo.h"
@@ -41,6 +42,7 @@ extern "C" {
 #include "fs.h"
 #include "input.h"
 #include "input_map.h"
+#include "input_wsys.h"
 #include "mods.h"
 #include "perfmon.h"
 #include "platform/platform.h"
@@ -66,7 +68,7 @@ int audio_output_devices(char (*names)[AUDIO_DEVICE_NAME_MAX], int max);
 int playtime_get(uint64_t *total_s, uint64_t *session_s);   // playtime.c
 bool amiibo_check_font_rebuild(void);  // ui/amiibo_page.cpp; check and clear font rebuild request
 }
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__linux__)
 #include "renhdrum_recomp_bridge.h"
 #endif
 
@@ -81,6 +83,7 @@ static const unsigned char roboto_ttf[] = {
 // ---- open state, any thread
 static std::atomic<int> g_open;     // the menu is open
 static std::atomic<int> g_reset;    // opened or closed since the last laid-out frame: drop stale input
+static std::atomic<bool> g_installing;   // keep the game paused until Setup takes over
 
 // g_open, the input block and the log line change together under open_lock, so they cannot disagree when the window thread
 // (F1, Esc), the polling thread (combo) and the present path (Continue, B) race.
@@ -105,7 +108,7 @@ static void set_open(int open) { change_open(open); }
 static int g_failed_flag();
 extern "C" int menu_is_open(void) { return g_open.load(std::memory_order_relaxed); }
 extern "C" void menu_toggle(void) {
-    if (!g_failed_flag()) change_open(-1);
+    if (!g_failed_flag() && !g_installing.load()) change_open(-1);
 }
 
 // ---- events from the window adapter, queued while the menu is open; the present path hands them to ImGui
@@ -417,7 +420,7 @@ extern "C" void menu_vk_release(void) {
 // TOTK_MENU_TEST_SET=<frame>:<key>=<value>[,<key>=<value>...][;<frame>:...]: cfg_set of each key (TOTK_ prefix
 // optional) at that presented frame; changes live settings with no input, menu open or not. totk.ini is written only by
 // the pseudo-key SAVE=1 (cfg_save, as a row change does; a failed write shows the menu's save note).
-enum { TAB_SCREEN, TAB_GAME, TAB_SOUND, TAB_CONTROLS, TAB_AMIIBO, TAB_MENU, TAB_ADVANCED, TAB_MODS, TAB_CHEATS, TAB_COUNT };
+enum { TAB_SCREEN, TAB_GAME, TAB_SOUND, TAB_CONTROLS, TAB_AMIIBO, TAB_ADVANCED, TAB_MODS, TAB_CHEATS, TAB_COUNT };
 enum { TEST_PAGE_FRAMES = 30, TEST_SETS = 16 };
 struct TestSet { uint64_t frame; char key[64], value[64]; };
 static struct {
@@ -722,6 +725,13 @@ static void row_grass_range(void) {
     opt_choice_list("TOTK_GRASS_RANGE", UI_MENU_GRASS_RANGE, vals, names, 6, UI_MENU_GRASS_RANGE_DESC);
 }
 
+static void row_draw_distance(void) {
+    static const char *const vals[] = {"off", "subtle", "balanced", "extended"};
+    const char *names[4] = {menu_text(UI_MENU_OFF), menu_text(UI_MENU_DRAW_DISTANCE_SUBTLE),
+                            menu_text(UI_MENU_DRAW_DISTANCE_BALANCED), menu_text(UI_MENU_DRAW_DISTANCE_EXTENDED)};
+    opt_choice_list("TOTK_DRAW_DISTANCE", UI_MENU_DRAW_DISTANCE, vals, names, 4, UI_MENU_DRAW_DISTANCE_DESC);
+}
+
 static void row_gpu(void) {
     const char *vals[MAX_GPUS + 1], *names[MAX_GPUS + 1];
     char idx[MAX_GPUS][4];
@@ -759,9 +769,11 @@ static void row_game_lang(void) {
 // The frame limit (frame_rate.c): unset, the older fps60 = 0 still means 30. The monitor choice shows the rate it gives.
 static void row_fps_limit() {
     // 40 and 45: the Steam Deck's screen runs at 40 to 60 Hz (the OLED to 90); 40 divides 40 and 120 Hz evenly
-    static const char *const vals[] = {"30", "40", "45", "60", "90", "120", "144", "display"};
-    static const UiTextId ids[] = {UI_MENU_FPS_30, UI_MENU_FPS_40,  UI_MENU_FPS_45,  UI_MENU_FPS_60,
-                                   UI_MENU_FPS_90, UI_MENU_FPS_120, UI_MENU_FPS_144, UI_MENU_FPS_DISPLAY};
+    // 72 divides 144 Hz evenly, 80 divides 240 Hz evenly.
+    static const char *const vals[] = {"30", "40", "45", "60", "72", "80", "90", "120", "144", "display"};
+    static const UiTextId ids[] = {UI_MENU_FPS_30, UI_MENU_FPS_40, UI_MENU_FPS_45,  UI_MENU_FPS_60,  UI_MENU_FPS_72,
+                                   UI_MENU_FPS_80, UI_MENU_FPS_90, UI_MENU_FPS_120, UI_MENU_FPS_144, UI_MENU_FPS_DISPLAY};
+    static_assert(sizeof vals / sizeof *vals == sizeof ids / sizeof *ids);
     enum { N = sizeof vals / sizeof *vals };
     const char *names[N];
     for (int i = 0; i < N; i++) names[i] = menu_text(ids[i]);
@@ -856,6 +868,7 @@ static void tab_screen(float scale) {
     row_shadow_scale();
     row_shadow_range();
     row_grass_range();
+    row_draw_distance();
     opt_toggle("TOTK_LOD_STEADY", UI_MENU_LOD_STEADY, UI_MENU_LOD_STEADY_DESC);
     opt_slider("TOTK_PCSS", UI_MENU_PCSS, 0, 200, UI_MENU_PCSS_DESC, 10, "%.0f %%");
     opt_slider("TOTK_CONTACT_SHADOWS", UI_MENU_CONTACT_SHADOWS, 0, 100, UI_MENU_CONTACT_SHADOWS_DESC, 10, "%.0f %%");
@@ -902,17 +915,90 @@ static void row_play_time(void) {
     opt_text_row("##play_time", menu_text(UI_MENU_PLAY_TIME), value, note, menu_text(UI_MENU_PLAY_TIME_DESC), false);
 }
 
-static void tab_game(float scale) {
+static void update_card(const updates::State &u, float scale) {
+    if (u.phase == updates::Idle) return;
+    bool available = u.phase == updates::Available;
+    bool busy = u.phase == updates::Downloading || u.phase == updates::Ready;
+    bool saving = available && fs_save_busy();
+    char details[5120];
+    if (available)
+        snprintf(details, sizeof details, "%s\n\n%s%s%s", menu_text(UI_MENU_UPDATE_WARNING),
+                 *u.notes ? menu_text(UI_MENU_UPDATE_NOTES) : "", *u.notes ? "\n\n" : "", u.notes);
+    else
+        snprintf(details, sizeof details, "%s", menu_text(u.phase == updates::Failed ? UI_MENU_UPDATE_FAILED :
+                 u.phase == updates::Current ? UI_MENU_UPDATE_CURRENT : UI_MENU_UPDATE_DESC));
+
+    const ImGuiStyle &style = ImGui::GetStyle();
+    const float pad = 14 * scale, gap = style.ItemSpacing.x, fs = ImGui::GetFontSize();
+    const float width = ImGui::GetContentRegionAvail().x, inner = width - 2 * pad;
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    char status[256];
+    if (available) snprintf(status, sizeof status, menu_text(UI_MENU_UPDATE_AVAILABLE), u.version);
+    else snprintf(status, sizeof status, "%s", menu_text(busy ? UI_MENU_UPDATE_DOWNLOAD :
+        u.phase == updates::Checking ? UI_MENU_UPDATE_CHECKING :
+        u.phase == updates::Current ? UI_MENU_UPDATE_CURRENT : UI_MENU_UPDATES));
+    const float title_h = ImGui::CalcTextSize(status, nullptr, false, inner).y;
+    const float height = title_h + ImGui::GetFrameHeight() + 2 * pad;
+    const ImVec2 q(p.x + width, p.y + height);
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    const ImU32 gold = IM_COL32(236, 194, 84, 255);
+    dl->AddRectFilled(p, q, available ? IM_COL32(236, 194, 84, 15) : IM_COL32(0, 0, 0, 40), 9 * scale);
+    dl->AddRect(p, q, available ? IM_COL32(236, 194, 84, 150) : IM_COL32(255, 255, 255, 40), 9 * scale);
+    dl->AddText(ImGui::GetFont(), fs, ImVec2(p.x + pad, p.y + pad * 0.7f),
+                available ? gold : ImGui::GetColorU32(ImGuiCol_Text), status, nullptr, inner);
+    ImGui::BeginGroup();
+    ImGui::SetCursorScreenPos(ImVec2(p.x + pad, p.y + title_h + 1.3f * pad));
+    if (busy) {
+        ImGui::ProgressBar(u.percent / 100.f, ImVec2(inner, 0));
+    } else {
+        const char *action = menu_text(available ? UI_MENU_UPDATE_INSTALL : UI_MENU_UPDATE_CHECK);
+        const float button = fminf(inner * 0.55f, fmaxf(fs * 6, ImGui::CalcTextSize(action).x + 2 * pad));
+        const char *channels[] = {menu_text(UI_MENU_UPDATE_STABLE), menu_text(UI_MENU_UPDATE_PREVIEW)};
+        int channel = u.preview;
+        ImGui::BeginDisabled(u.phase == updates::Checking);
+        ImGui::SetNextItemWidth(inner - button - gap);
+        bool changed = ImGui::Combo("##channel", &channel, channels, 2);
+        opt_custom_item("##channel", details);
+        ImGui::SameLine();
+        ImGui::BeginDisabled(saving);
+        if (available) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.43f, 0.28f, 1));
+        bool clicked = ImGui::Button(action, ImVec2(button, 0));
+        if (available) ImGui::PopStyleColor();
+        opt_custom_item("##install", saving ? menu_text(UI_MENU_RESTART_SAVING) : details);
+        ImGui::EndDisabled();
+        ImGui::EndDisabled();
+        if (changed) updates::check(channel != 0);
+        else if (clicked && !available) updates::check(u.preview);
+        else if (clicked && cfg_save()) {
+            g_installing.store(true);
+            updates::install();
+        }
+    }
+    ImGui::SetCursorScreenPos(ImVec2(p.x, q.y));
+    ImGui::Dummy(ImVec2(width, 0));
+    ImGui::EndGroup();
+    opt_custom_item("##updates", details);
+}
+
+static void tab_game(float scale, const updates::State &u) {
     opt_begin("##game", scale);
     row_fps_limit();
     static const UiTextId frame_gen[] = {UI_MENU_FRAME_GEN_OFF, UI_MENU_FRAME_GEN_FSR3};
     opt_choice("TOTK_FRAME_GEN", UI_MENU_FRAME_GEN, frame_gen, 2, UI_MENU_FRAME_GEN_DESC);
     opt_toggle("TOTK_FRAME_QUEUE", UI_MENU_FRAME_QUEUE, UI_MENU_FRAME_QUEUE_DESC);
     row_game_lang();
+    static const UiTextId langs[] = {UI_MENU_MENU_LANG_AUTO, UI_MENU_LANGNAME_EN, UI_MENU_LANGNAME_RU,
+                                     UI_MENU_LANGNAME_PT_BR, UI_MENU_LANGNAME_ZH_HANS, UI_MENU_LANGNAME_DE,
+                                     UI_MENU_LANGNAME_FR, UI_MENU_LANGNAME_ES, UI_MENU_LANGNAME_IT,
+                                     UI_MENU_LANGNAME_NL, UI_MENU_LANGNAME_JA, UI_MENU_LANGNAME_KO,
+                                     UI_MENU_LANGNAME_VI};
+    opt_choice("TOTK_MENU_LANG", UI_MENU_MENU_LANG, langs, sizeof langs / sizeof *langs, UI_MENU_MENU_LANG_DESC);
     static const UiTextId mode[] = {UI_MENU_MODE_DOCKED, UI_MENU_MODE_HANDHELD};
     opt_choice("TOTK_OPERATION_MODE", UI_MENU_OPERATION_MODE, mode, 2, UI_MENU_OPERATION_MODE_DESC);
     opt_toggle("TOTK_ASSUME_FOCUS", UI_MENU_ASSUME_FOCUS, UI_MENU_ASSUME_FOCUS_DESC);
+    opt_toggle("TOTK_DISCORD_RPC", UI_MENU_DISCORD_RPC, UI_MENU_DISCORD_RPC_DESC);
     row_play_time();
+    update_card(u, scale);
     opt_end();
 }
 
@@ -1085,10 +1171,9 @@ static const char *prompts_note(bool *restart) {
 // the game stays when totk.ini cannot be written, as the new prompts would not come back. From the Cheats tab
 // (restart_rebuild) Restart also lets the next start rebuild for cheats whose last rebuild failed (cheats_rebuild_allow).
 static bool restart_rebuild;
-static void restart_confirm(void) {
-    g_modal = false;
+static void restart_confirm(bool footer = false) {
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    if (!ImGui::BeginPopupModal("##restart_confirm", nullptr,
+    if (!ImGui::BeginPopupModal(footer ? "##footer_restart" : "##restart_confirm", nullptr,
                                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize))
         return;
     g_modal = true;
@@ -1115,7 +1200,7 @@ static void restart_confirm(void) {
     if (close) {
         ImGui::CloseCurrentPopup();
         restart_rebuild = false;
-        opt_focus_key("##restart");   // back on the row it came from
+        if (!footer) opt_focus_key("##restart");   // back on the row it came from
     }
     ImGui::EndPopup();
 }
@@ -1146,13 +1231,94 @@ static void rows_gameplay_tweaks(void) {
                UI_MENU_GAMEPLAY_MAP_ZOOM_SENSITIVITY_DESC, 0.05f, "%.2fx");
 }
 
-#ifdef _WIN32
+static void rows_standard_rumble(void) {
+    opt_slider("TOTK_RUMBLE_STRENGTH", UI_MENU_RUMBLE_STRENGTH, 0, 300, UI_MENU_RUMBLE_STRENGTH_DESC, 10, "%.0f %%");
+    opt_slider("TOTK_RUMBLE_CURVE", UI_MENU_RUMBLE_CURVE, 0.2f, 1.5f, UI_MENU_RUMBLE_CURVE_DESC, 0.05f, "%.2f");
+    opt_toggle("TOTK_RUMBLE_TRIGGERS", UI_MENU_RUMBLE_TRIGGERS, UI_MENU_RUMBLE_TRIGGERS_DESC);
+}
+
+#if defined(_WIN32) || defined(__linux__)
+static void hd_rumble_opt_text(const char *key, UiTextId *label_id, UiTextId *desc_id, UiTextId *choices_id) {
+    *label_id = UI_TEXT_COUNT;
+    *desc_id = UI_TEXT_COUNT;
+    *choices_id = UI_TEXT_COUNT;
+    if (!key) return;
+    static const struct { const char *key; UiTextId label, desc, choices; } map[] = {
+        {"gain", UI_MENU_HD_OPT_GAIN, UI_MENU_HD_OPT_GAIN_DESC, UI_TEXT_COUNT},
+        {"low_boost", UI_MENU_HD_OPT_LOW_BOOST, UI_MENU_HD_OPT_LOW_BOOST_DESC, UI_TEXT_COUNT},
+        {"switch_bt_mode", UI_MENU_HD_OPT_SWITCH_BT_MODE, UI_MENU_HD_OPT_SWITCH_BT_MODE_DESC,
+         UI_MENU_HD_OPT_SWITCH_BT_MODE_CHOICES},
+        {"dualsense_volume", UI_MENU_HD_OPT_DS_VOLUME, UI_MENU_HD_OPT_DS_VOLUME_DESC, UI_TEXT_COUNT},
+        {"dualsense_hd_triggers", UI_MENU_HD_TRIGGERS, UI_TEXT_COUNT, UI_TEXT_COUNT},
+        {"xbox_enabled", UI_MENU_HD_OPT_XBOX_ENABLED, UI_MENU_HD_OPT_XBOX_ENABLED_DESC, UI_TEXT_COUNT},
+        {"ds4_enabled", UI_MENU_HD_OPT_DS4_ENABLED, UI_MENU_HD_OPT_DS4_ENABLED_DESC, UI_TEXT_COUNT},
+        {"usb_no_queue", UI_MENU_HD_OPT_USB_NO_QUEUE, UI_TEXT_COUNT, UI_TEXT_COUNT},
+        {"envelope_5ms", UI_MENU_HD_OPT_ENVELOPE_5MS, UI_TEXT_COUNT, UI_TEXT_COUNT},
+        {"frequency_in_packet", UI_MENU_HD_OPT_FREQ_LOW, UI_TEXT_COUNT, UI_TEXT_COUNT},
+        {"frequency_both_bands", UI_MENU_HD_OPT_FREQ_BOTH, UI_TEXT_COUNT, UI_TEXT_COUNT},
+        {"crisp_notes", UI_MENU_HD_OPT_CRISP_NOTES, UI_TEXT_COUNT, UI_TEXT_COUNT},
+        {"bt_crisp_notes", UI_MENU_HD_OPT_CRISP_NOTES, UI_TEXT_COUNT, UI_TEXT_COUNT},
+        {"dualsense_crisp_notes", UI_MENU_HD_OPT_CRISP_NOTES, UI_TEXT_COUNT, UI_TEXT_COUNT},
+        {"usb_interval_ms", UI_MENU_HD_OPT_USB_INTERVAL, UI_MENU_HD_OPT_USB_INTERVAL_DESC, UI_TEXT_COUNT},
+        {"usb_auto_slow", UI_MENU_HD_OPT_USB_AUTO_SLOW, UI_TEXT_COUNT, UI_TEXT_COUNT},
+        {"bt_after_input", UI_MENU_HD_OPT_BT_AFTER_INPUT, UI_TEXT_COUNT, UI_TEXT_COUNT},
+        {"xbox_mode", UI_MENU_HD_OPT_XBOX_MODE, UI_TEXT_COUNT, UI_MENU_HD_OPT_XBOX_MODE_CHOICES},
+        {"xbox_strength", UI_MENU_HD_OPT_MOTOR_STRENGTH, UI_MENU_HD_OPT_MOTOR_STRENGTH_DESC, UI_TEXT_COUNT},
+        {"ds4_strength", UI_MENU_HD_OPT_MOTOR_STRENGTH, UI_MENU_HD_OPT_MOTOR_STRENGTH_DESC, UI_TEXT_COUNT},
+        {"xbox_detail", UI_MENU_HD_OPT_XBOX_DETAIL, UI_TEXT_COUNT, UI_TEXT_COUNT},
+        {"xbox_accents", UI_MENU_HD_OPT_XBOX_ACCENTS, UI_TEXT_COUNT, UI_TEXT_COUNT},
+        {"xbox_trigger_mix", UI_MENU_HD_OPT_XBOX_TRIGGER_MIX, UI_TEXT_COUNT, UI_TEXT_COUNT},
+    };
+    for (const auto &m : map) {
+        if (!strcmp(key, m.key)) {
+            *label_id = m.label;
+            *desc_id = m.desc;
+            *choices_id = m.choices;
+            return;
+        }
+    }
+}
+
+static const char *hd_rumble_localize_status(const char *raw, char *buf, size_t cap) {
+    if (!raw || !*raw) return "";
+    if (!strcmp(raw, "HD Rumble is off: using normal rumble")) return menu_text(UI_MENU_HD_STATUS_OFF);
+    if (!strcmp(raw, "No controller HD Rumble supports: normal rumble")) return menu_text(UI_MENU_HD_STATUS_NO_PAD);
+    if (!strcmp(raw, "renhdrum.dll not found beside exe: normal rumble") ||
+        !strcmp(raw, "librenhdrum.so not found beside exe: normal rumble"))
+        return menu_text(UI_MENU_HD_STATUS_MISSING_LIB);
+    if (!strcmp(raw, "Connected: Pro Controller (Bluetooth), HD Rumble")) {
+        snprintf(buf, cap, menu_text(UI_MENU_HD_STATUS_CONNECTED_HD), "Pro Controller", menu_text(UI_MENU_HD_LINK_BT));
+        return buf;
+    }
+    if (!strcmp(raw, "Connected: Pro Controller (USB), HD Rumble")) {
+        snprintf(buf, cap, menu_text(UI_MENU_HD_STATUS_CONNECTED_HD), "Pro Controller", menu_text(UI_MENU_HD_LINK_USB));
+        return buf;
+    }
+    if (!strcmp(raw, "Connected: Switch 2 Pro Controller (USB, experimental), HD Rumble"))
+        return menu_text(UI_MENU_HD_STATUS_SWITCH2_USB);
+    if (!strcmp(raw, "Connected: DualSense (Bluetooth), HD Rumble")) {
+        snprintf(buf, cap, menu_text(UI_MENU_HD_STATUS_CONNECTED_HD), "DualSense", menu_text(UI_MENU_HD_LINK_BT));
+        return buf;
+    }
+    if (!strcmp(raw, "Connected: DualSense (USB), HD Rumble")) {
+        snprintf(buf, cap, menu_text(UI_MENU_HD_STATUS_CONNECTED_HD), "DualSense", menu_text(UI_MENU_HD_LINK_USB));
+        return buf;
+    }
+    if (!strcmp(raw, "Connected: DualShock 4, HD Rumble (2 motors)")) return menu_text(UI_MENU_HD_STATUS_DS4);
+    if (!strcmp(raw, "Connected: Xbox controller, HD Rumble (2 motors)")) return menu_text(UI_MENU_HD_STATUS_XBOX_2M);
+    if (!strcmp(raw, "Connected: Xbox One S, HD Rumble (4 motors)")) return menu_text(UI_MENU_HD_STATUS_XBOX_4M);
+    if (!strcmp(raw, "Steam Controller: HD Rumble (experimental)")) return menu_text(UI_MENU_HD_STATUS_STEAM);
+    return raw;
+}
 static void hd_rumble_option_row(int idx, int scope_id, uint32_t active_dev, int active_link,
                                  bool master_off, const char *master_note) {
     const RenHdcOption *opt = rh_option_at(idx);
     if (!opt || !opt->key) return;
     int val = opt->def;
     rh_option_get(opt->key, &val);
+
+    UiTextId label_id = UI_TEXT_COUNT, desc_id = UI_TEXT_COUNT, choices_id = UI_TEXT_COUNT;
+    hd_rumble_opt_text(opt->key, &label_id, &desc_id, &choices_id);
 
     bool disabled = master_off;
     const char *dnote = master_off ? master_note : nullptr;
@@ -1199,7 +1365,8 @@ static void hd_rumble_option_row(int idx, int scope_id, uint32_t active_dev, int
     if (opt->kind == 0) {
         snprintf(vbuf, sizeof vbuf, "%s", menu_text(val ? UI_MENU_ON : UI_MENU_OFF));
     } else if (opt->kind == 2 && opt->choices && *opt->choices) {
-        snprintf(choice_buf, sizeof choice_buf, "%s", opt->choices);
+        const char *choices_src = choices_id < UI_TEXT_COUNT ? menu_text(choices_id) : opt->choices;
+        snprintf(choice_buf, sizeof choice_buf, "%s", choices_src);
         for (char *p = choice_buf; *p && n_choices < 16;) {
             choice_ptrs[n_choices++] = p;
             char *bar = strchr(p, '|');
@@ -1219,10 +1386,10 @@ static void hd_rumble_option_row(int idx, int scope_id, uint32_t active_dev, int
     bool arrows = (opt->kind != 0);
     bool is_def = (val == opt->def);
     bool held = false;
-    const char *label = !strcmp(opt->key, "dualsense_hd_triggers") ? menu_text(UI_MENU_HD_TRIGGERS)
-                        : !strcmp(opt->key, "dualsense_volume") ? menu_text(UI_MENU_HD_HAPTICS_STRENGTH)
-                        : (opt->label && *opt->label) ? opt->label : opt->key;
-    const char *desc = (opt->help && *opt->help) ? opt->help : label;
+    const char *label = label_id < UI_TEXT_COUNT ? menu_text(label_id)
+                                                 : ((opt->label && *opt->label) ? opt->label : opt->key);
+    const char *desc = desc_id < UI_TEXT_COUNT ? menu_text(desc_id)
+                                               : ((opt->help && *opt->help) ? opt->help : label);
     int step = opt_value_row(id, label, vbuf, nullptr, desc, arrows, is_def, &held);
     if (step == 0 || disabled) return;
 
@@ -1453,9 +1620,12 @@ static void hd_rumble_draw_dev_advanced(int opt_n, uint32_t dev, uint32_t active
 
 static void rows_hd_rumble(float scale) {
     opt_group(UI_MENU_GROUP_HD_RUMBLE);
-    int opt_n = rh_option_count();
-    bool dll_ok = (rh_load() != 0 && opt_n > 0);
-    const char *hd_status = input_hd_status();
+    bool dll_ok = input_hd_available() != 0;
+    int opt_n = dll_ok ? rh_option_count() : 0;
+    dll_ok = (dll_ok && opt_n > 0);
+    const char *hd_status_raw = input_hd_status();
+    char hd_status_loc[192];
+    const char *hd_status = hd_rumble_localize_status(hd_status_raw, hd_status_loc, sizeof hd_status_loc);
     bool master_on = dll_ok && cfg_bool("TOTK_HD_RUMBLE") != 0;
     const char *master_note = menu_text(UI_MENU_OFF);
 
@@ -1470,10 +1640,8 @@ static void rows_hd_rumble(float scale) {
     }
 
     if (!master_on) {
-        opt_slider("TOTK_RUMBLE_STRENGTH", UI_MENU_RUMBLE_STRENGTH, 0, 300, UI_MENU_RUMBLE_STRENGTH_DESC, 10, "%.0f %%");
-        opt_slider("TOTK_RUMBLE_CURVE", UI_MENU_RUMBLE_CURVE, 0.2f, 1.5f, UI_MENU_RUMBLE_CURVE_DESC, 0.05f, "%.2f");
+        rows_standard_rumble();
         opt_text_str(hd_status, false);
-        opt_text(UI_MENU_HD_CREDIT, false);
         return;
     }
 
@@ -1490,8 +1658,8 @@ static void rows_hd_rumble(float scale) {
 
     char status_buf[192];
     if (active_dev != 0 && !input_hd_active() &&
-        !strcmp(hd_status, "No controller HD Rumble supports: normal rumble")) {
-        snprintf(status_buf, sizeof status_buf, "Connected: %s (%s), standard rumble",
+        !strcmp(hd_status_raw, "No controller HD Rumble supports: normal rumble")) {
+        snprintf(status_buf, sizeof status_buf, menu_text(UI_MENU_HD_STATUS_CONNECTED_STD),
                  pad_name[0] ? pad_name : "Controller",
                  menu_text(active_link == INPUT_HD_LINK_BT ? UI_MENU_HD_LINK_BT : UI_MENU_HD_LINK_USB));
         hd_status = status_buf;
@@ -1631,6 +1799,8 @@ static void tab_controls(float scale) {
     opt_toggle("TOTK_POINTER_IMAGE", UI_MENU_POINTER_IMAGE, UI_MENU_POINTER_IMAGE_DESC);
     opt_toggle("TOTK_QUICKSAVE", UI_MENU_QUICKSAVE, UI_MENU_QUICKSAVE_DESC);
     row_quicksave_keys();
+    if (rt_game_version != 143) opt_disable_next(UI_MENU_FREECAM_PAD_V143);   // the patch set is 1.4.3's only
+    opt_toggle("TOTK_EXIT_BUTTONS", UI_MENU_EXIT_BUTTONS, UI_MENU_EXIT_BUTTONS_DESC);
     row_walk_key();
     opt_slider("TOTK_WALK_SCALE", UI_MENU_WALK_SCALE, 0.2f, 0.9f, UI_MENU_WALK_SCALE_DESC, 0.01f, "%.2f");
     rows_freecam();
@@ -1654,18 +1824,6 @@ static void tab_controls(float scale) {
     binds_after_page();
     if (ask) ImGui::OpenPopup("##restart_confirm");   // at the level BeginPopupModal looks it up
     restart_confirm();
-}
-
-static void tab_menu(float scale) {
-    opt_begin("##menu", scale);
-    static const UiTextId langs[] = {UI_MENU_MENU_LANG_AUTO, UI_MENU_LANGNAME_EN, UI_MENU_LANGNAME_RU,
-                                     UI_MENU_LANGNAME_PT_BR, UI_MENU_LANGNAME_ZH_HANS, UI_MENU_LANGNAME_DE,
-                                     UI_MENU_LANGNAME_FR, UI_MENU_LANGNAME_ES, UI_MENU_LANGNAME_IT,
-                                     UI_MENU_LANGNAME_NL, UI_MENU_LANGNAME_JA, UI_MENU_LANGNAME_KO,
-                                     UI_MENU_LANGNAME_VI};
-    opt_choice("TOTK_MENU_LANG", UI_MENU_MENU_LANG, langs, sizeof langs / sizeof *langs, UI_MENU_MENU_LANG_DESC);
-    opt_toggle("TOTK_DISCORD_RPC", UI_MENU_DISCORD_RPC, UI_MENU_DISCORD_RPC_DESC);
-    opt_end();
 }
 
 // ---- Advanced: the testing and troubleshooting keys, the bug report helpers and the reset of every setting
@@ -1824,7 +1982,6 @@ static void tab_advanced(float scale) {
     if (ask) ImGui::OpenPopup("##reset_confirm");   // at the level BeginPopupModal looks it up
 
     // the confirmation, over the menu; Cancel has the cursor first
-    g_modal = false;
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     if (ImGui::BeginPopupModal("##reset_confirm", nullptr,
                                ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize)) {
@@ -1853,8 +2010,8 @@ static void tab_advanced(float scale) {
 }
 
 static const UiTextId kTabNames[TAB_COUNT] = {UI_MENU_TAB_SCREEN,   UI_MENU_TAB_GAME,   UI_MENU_TAB_SOUND,
-                                              UI_MENU_TAB_CONTROLS, UI_MENU_TAB_AMIIBO, UI_MENU_TAB_MENU,
-                                              UI_MENU_TAB_ADVANCED, UI_MENU_TAB_MODS,   UI_MENU_TAB_CHEATS};
+                                              UI_MENU_TAB_CONTROLS, UI_MENU_TAB_AMIIBO, UI_MENU_TAB_ADVANCED,
+                                              UI_MENU_TAB_MODS,     UI_MENU_TAB_CHEATS};
 static int g_tab;               // the tab shown
 static int g_tab_request = -1;  // select this tab at the next layout; -1 none
 static int g_focus_page = -1;   // this tab's first row takes the cursor once it is shown; -1 none
@@ -2008,9 +2165,9 @@ static void tab_mods(float scale) {
     restart_confirm();
 }
 
-// ---- the window: title, tabs (L / R or Q / E switch), the page, and the bottom row with "Continue" and "Quit game".
+// ---- the window: title, tabs (L / R or Q / E switch), the page, and the bottom row with Continue, Restart and Quit.
 // B on the gamepad and Esc close it.
-static void layout_menu(uint32_t w, uint32_t h, float scale) {
+static void layout_menu(uint32_t w, uint32_t h, float scale, const updates::State &u) {
     ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), ImVec2((float)w, (float)h), IM_COL32(0, 0, 0, 120));
     float ww = fminf(w * 0.88f, 1400 * scale), wh = fminf(h * 0.86f, 820 * scale);
     ImGui::SetNextWindowPos(ImVec2(w * 0.5f, h * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
@@ -2026,20 +2183,35 @@ static void layout_menu(uint32_t w, uint32_t h, float scale) {
     ImGui::TextDisabled("%s", version);
     ImGui::Dummy(ImVec2(0, 4 * scale));
 
-    int step = g_modal || binds_modal()                                                                  ? 0
+    bool installing = g_installing.load();
+    ImGui::BeginDisabled(installing);
+    int step = installing || g_modal || binds_modal()                                                                  ? 0
              : ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || ImGui::IsKeyPressed(ImGuiKey_E, false) ? 1
              : ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || ImGui::IsKeyPressed(ImGuiKey_Q, false) ? -1
                                                                                                          : 0;
+    g_modal = false;   // each open confirmation sets it again, including the footer on any tab
     if (step) g_tab_request = (g_tab + step + TAB_COUNT) % TAB_COUNT;
     if (g_tab_request >= 0) g_focus_page = g_tab_request;   // the new page's first row takes the cursor
 
     const ImGuiStyle &st = ImGui::GetStyle();
     float bottom = ImGui::GetFrameHeight() + st.ItemSpacing.y * 2;
+    bool save_failed = !cfg_last_save_ok();
+    if (save_failed) bottom += ImGui::GetTextLineHeightWithSpacing();
     if (ImGui::BeginTabBar("##tabs", ImGuiTabBarFlags_NoTabListScrollingButtons)) {
         for (int k = 0; k < TAB_COUNT; k++) {
             char label[128];
-            snprintf(label, sizeof label, "  %s  ###tab%d", menu_text(kTabNames[k]), k);   // the id stays per language
-            if (!ImGui::BeginTabItem(label, nullptr, g_tab_request == k ? ImGuiTabItemFlags_SetSelected : 0)) continue;
+            bool badge = k == TAB_GAME && u.phase == updates::Available;
+            snprintf(label, sizeof label, "  %s%s  ###tab%d", menu_text(kTabNames[k]), badge ? "   " : "", k);
+            bool selected = ImGui::BeginTabItem(label, nullptr, g_tab_request == k ? ImGuiTabItemFlags_SetSelected : 0);
+            if (badge && ImGui::IsItemVisible()) {
+                // Match the inset before the label, including its two leading spaces.
+                ImVec2 end = ImGui::GetItemRectMax();
+                float radius = 0.22f * ImGui::GetFontSize();
+                float inset = st.FramePadding.x + ImGui::CalcTextSize("  ").x;
+                ImVec2 dot(end.x - inset - radius, (ImGui::GetItemRectMin().y + end.y) * 0.5f);
+                ImGui::GetWindowDrawList()->AddCircleFilled(dot, radius, IM_COL32(236, 194, 84, 255));
+            }
+            if (!selected) continue;
             g_tab = k;
             if (g_focus_page == k) {
                 opt_focus_first();
@@ -2052,12 +2224,11 @@ static void layout_menu(uint32_t w, uint32_t h, float scale) {
             opt_reserve_bottom(bottom);
             switch (k) {
             case TAB_SCREEN: tab_screen(scale); break;
-            case TAB_GAME: tab_game(scale); break;
+            case TAB_GAME: tab_game(scale, u); break;
             case TAB_MODS: tab_mods(scale); break;
             case TAB_SOUND: tab_sound(scale); break;
             case TAB_CONTROLS: tab_controls(scale); break;
             case TAB_AMIIBO: tab_amiibo(scale); break;
-            case TAB_MENU: tab_menu(scale); break;
             case TAB_CHEATS:
                 if (tab_cheats(scale)) {
                     restart_rebuild = true;
@@ -2073,21 +2244,26 @@ static void layout_menu(uint32_t w, uint32_t h, float scale) {
         ImGui::EndTabBar();
     }
 
-    // bottom row: the save status on the left, the two buttons on the right
+    // Keep the error on its own line so long translations cannot overlap the buttons.
     ImGui::Spacing();
-    float y = ImGui::GetCursorPosY();
-    if (!cfg_last_save_ok()) {   // stays until a save succeeds; the settings hold for the session
-        ImGui::SetCursorPosY(y + st.FramePadding.y);
+    if (save_failed)
         ImGui::TextColored(ImVec4(0.95f, 0.45f, 0.35f, 1), "%s", menu_text(UI_MENU_SAVE_FAILED));
-    }
-    const char *cont = menu_text(UI_MENU_CONTINUE), *quit = menu_text(UI_MENU_QUIT);
-    float bw = fmaxf(ImGui::CalcTextSize(cont).x, ImGui::CalcTextSize(quit).x) + st.FramePadding.x * 4;
-    ImGui::SetCursorPos(ImVec2(ImGui::GetWindowWidth() - st.WindowPadding.x - bw * 2 - st.ItemSpacing.x, y));
-    if (ImGui::Button(cont, ImVec2(bw, 0))) set_open(0);
+    const char *cont = menu_text(UI_MENU_CONTINUE), *restart = menu_text(UI_MENU_RESTART_YES), *quit = menu_text(UI_MENU_QUIT);
+    float labels = ImGui::CalcTextSize(cont).x + ImGui::CalcTextSize(restart).x + ImGui::CalcTextSize(quit).x;
+    float avail = ImGui::GetContentRegionAvail().x - st.ItemSpacing.x * 2;
+    float pad = fminf(st.FramePadding.x * 4, fmaxf(0, (avail - labels) / 3));
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + fmaxf(0, avail - labels - pad * 3));
+    if (ImGui::Button(cont, ImVec2(ImGui::CalcTextSize(cont).x + pad, 0))) set_open(0);
     ImGui::SameLine();
-    if (ImGui::Button(quit, ImVec2(bw, 0))) gfx_window_request_close();
-    bool was_modal = g_modal || binds_modal();
-    if (g_tab != TAB_ADVANCED && g_tab != TAB_CONTROLS) g_modal = false;
+    if (ImGui::Button(restart, ImVec2(ImGui::CalcTextSize(restart).x + pad, 0))) {
+        restart_rebuild = false;
+        ImGui::OpenPopup("##footer_restart");
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(quit, ImVec2(ImGui::CalcTextSize(quit).x + pad, 0))) gfx_window_request_close();
+    restart_confirm(true);
+    ImGui::EndDisabled();
+    bool was_modal = g_modal || binds_modal() || g_installing.load();
     if (!was_modal && (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)))
         set_open(0);
     ImGui::End();
@@ -2437,6 +2613,33 @@ static void toast_draw(const MenuTarget *t, float scale) {
     dl->AddText(font, size, ImVec2(p.x + pad, p.y + pad), IM_COL32(255, 255, 255, (int)(240 * a)), text);
 }
 
+// Only the first check can raise a notification. Read the free pointer without taking focus from the game.
+static float notice_left;
+static void update_notice(const MenuTarget *t, float scale, const char *version) {
+    char text[256];
+    snprintf(text, sizeof text, menu_text(UI_MENU_UPDATE_AVAILABLE), version);
+    float pad = 14 * scale;
+    ImVec2 size = ImGui::CalcTextSize(text);
+    ImVec2 p(t->width - size.x - 3 * pad, pad);
+    ImVec2 q(t->width - pad, p.y + size.y + 2 * pad);
+    float x, y;
+    bool hover = !ikb_captured() && ikb_pointer(&x, &y) && ImRect(p, q).Contains(ImVec2(x * t->width, y * t->height));
+    float alpha = fminf(1, fminf((7 - notice_left) / 0.25f, notice_left / 0.5f));
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    dl->AddRectFilled(p, q, IM_COL32(18, 24, 28, (int)(225 * alpha)), 6 * scale);
+    dl->AddRect(p, q, IM_COL32(237, 194, 84, (int)((hover ? 255 : 140) * alpha)), 6 * scale);
+    dl->AddText(ImVec2(p.x + pad, p.y + pad), IM_COL32(255, 255, 255, (int)(255 * alpha)), text);
+    static bool held;
+    bool down = ikb_down(KEY_MOUSE_L);
+    if (hover && down && !held) {
+        go_to(TAB_GAME, "##channel");
+        set_open(1);
+        notice_left = 0;
+    }
+    held = down;
+    if (!hover || notice_left > 6.75f) notice_left -= ImGui::GetIO().DeltaTime;
+}
+
 extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const char **shot) {
     *shot = NULL;
     cheats_frame(frame);   // the data cheats and the buttons of the cheats that need them held
@@ -2446,6 +2649,17 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
     perf_tick(plat_now_ns(), t);
     amiibo_tick();
     bool open = g_open.load(std::memory_order_relaxed);
+    const updates::State &u = updates::poll();
+    static bool first_check = true;
+    if (first_check && u.phase != updates::Checking && u.phase != updates::Idle) {
+        first_check = false;
+        if (u.phase == updates::Available) notice_left = 7;
+    }
+    if (open || u.phase != updates::Available) notice_left = 0;
+    if (g_installing.load()) {
+        if (u.phase == updates::Failed) g_installing.store(false);
+        if (u.phase == updates::Ready && !fs_save_busy()) gfx_window_request_close();
+    }
     if (!open) {
         // closed: the last change goes to totk.ini now, and the folders it needs start being made
         if (g_save_pending) g_save_pending = opt_save_tick(1) | folders_tick(true);
@@ -2455,7 +2669,7 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
             g_tab_request = 0;
             set_open(1);
             open = true;
-        } else if (!g_perf_mode && !toast_live()) {
+        } else if (!g_perf_mode && !toast_live() && notice_left <= 0) {
             return 0;
         }
     }
@@ -2489,7 +2703,8 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
         io.ClearInputKeys();
         io.ClearInputMouse();
         g_last_ns = 0;
-        g_focus_page = g_tab_request >= 0 ? g_tab_request : g_tab;   // opening: the first row has the cursor
+        if (g_tab_request >= 0) g_focus_page = g_tab_request;   // opening on a given tab: its first row has the cursor
+        else if (g_tab != TAB_AMIIBO) opt_focus_restore();   // amiibo has its own panes
         if (GImGui->OpenPopupStack.Size) ImGui::ClosePopupToLevel(0, false);   // a confirmation left open on closing
         g_modal = false;
     }
@@ -2509,8 +2724,9 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
     ImGui_ImplVulkan_NewFrame();
     ImGui::NewFrame();
     int folders_wait = open ? folders_tick(false) : 0;   // before the rows, whose notes it sets
-    if (open) layout_menu(t->width, t->height, scale);
+    if (open) layout_menu(t->width, t->height, scale, u);
     perf_draw(t, scale);
+    if (notice_left > 0) update_notice(t, scale, u.version);
     toast_draw(t, scale);
     ImGui::Render();
     if (open) g_save_pending = opt_save_tick(0) | folders_wait;
