@@ -1796,6 +1796,7 @@ static void preload_stream_vcm_headers(void) {
         int vcm = audio_cat_vcm_from_path(name);
         int is_2d = (vcm >= AUDIO_VCM_UH_GRAB && vcm <= AUDIO_VCM_DIVE_WIND);
         if (vcm != AUDIO_VCM_EXPLOSION && vcm != AUDIO_VCM_RAIN &&
+            vcm != AUDIO_VCM_HAZARD_ENV &&
             vcm != AUDIO_VCM_SURF_FAST && vcm != AUDIO_VCM_SURF_EDGE &&
             vcm != AUDIO_VCM_LAND && vcm != AUDIO_VCM_STEP_FAST &&
             vcm != AUDIO_VCM_STEP_NAKED && vcm != AUDIO_VCM_WATER &&
@@ -1828,6 +1829,12 @@ static void preload_stream_vcm_headers(void) {
     }
     int player_bars = preload_bars_vcm("Sound/Resource/Player.bars.zs");
     int horse_bars = preload_bars_vcm("Sound/Resource/Horse.bars.zs");
+    (void)preload_bars_vcm("Sound/Resource/BGM_Static.bars.zs");
+    (void)preload_bars_vcm("Sound/Resource/UI_Static.bars.zs");
+    (void)preload_bars_vcm("Sound/Resource/Cmn_Chemical_Fire.bars.zs");
+    (void)preload_bars_vcm("Sound/Resource/Cmn_Chemical_Ice.bars.zs");
+    (void)preload_bars_vcm("Sound/Resource/Cmn_Chemical_Elec.bars.zs");
+    (void)preload_bars_vcm("Sound/Resource/Cmn_Miasma.bars.zs");
     /* TEMP_RH_VCM_DBG: remove before final build/commit */
     rt_log("[rh vcm dbg] preloaded %d stream bwav headers (exp=%d surf=%d rain=%d loco=%d d2=%d mmap=%d player_bars=%d horse_bars=%d)",
            preloaded, preloaded_exp, preloaded_surf, preloaded_rain, preloaded_loco, preloaded_2d,

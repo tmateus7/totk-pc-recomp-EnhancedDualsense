@@ -1437,7 +1437,7 @@ static int ds_vcm_step_locked(uint64_t now_ns) {
 
     if (vcm_burst_kind == VCM_BURST_FUSE_ATTACH) {
         float total_ms = vcm_burst_heavy ? 125.0f : 80.0f;
-        if (elapsed_ms >= total_ms) {
+        if (elapsed_ms >= total_ms || menu_cursor_strip()) {
             vcm_burst_kind = VCM_BURST_NONE;
             rh_vcm_burst_end(0);
             return 0;
@@ -1626,6 +1626,387 @@ static void ds_send_preset(int s, uint8_t id, float lvl, uint32_t extra_flags, u
     ds_sent_ms[s] = now_ms;
 }
 
+static int ds_led_active;
+static uint8_t ds_led_last_rgb[3];
+static uint64_t ds_led_last_ns;
+static uint64_t ds_led_resend_ns;
+static uint64_t ds_led_shock_until_ns;
+static uint64_t ds_led_gloom_hp_until_ns;
+static int32_t ds_led_prev_hp_max = -1;
+static int ds_led_prev_hud_haz = AUDIO_HAZARD_NONE;
+static int ds_led_prev_haz = AUDIO_HAZARD_NONE;
+static int ds_led_prev_shocked;
+static int ds_led_log_mode = -1;
+static int ds_led_log_src = -1;
+static uint64_t ds_led_log_ns;
+
+enum {
+    DS_LED_MODE_OFF      = 0,
+    DS_LED_MODE_HP       = 1,
+    DS_LED_MODE_LOW_HP   = 2,
+    DS_LED_MODE_COLD     = 3,
+    DS_LED_MODE_HEAT     = 4,
+    DS_LED_MODE_FREEZE   = 5,
+    DS_LED_MODE_FIRE     = 6,
+    DS_LED_MODE_SHOCK    = 7,
+    DS_LED_MODE_GLOOM    = 8,
+    DS_LED_MODE_GAMEOVER = 9,
+};
+enum {
+    DS_LED_SRC_NONE          = 0,
+    DS_LED_SRC_HP_LADDER     = 1,
+    DS_LED_SRC_LOW_HP_1HEART = 2,
+    DS_LED_SRC_LOW_HP_AUDIO  = 3,
+    DS_LED_SRC_HUD_LAYOUT    = 4,
+    DS_LED_SRC_AUDIO_ENV     = 5,
+    DS_LED_SRC_PLAYER_VERB   = 6,
+    DS_LED_SRC_GLOOM_HP_DROP = 7,
+    DS_LED_SRC_GAMEOVER      = 8,
+};
+
+static const char *ds_led_mode_name(int mode) {
+    switch (mode) {
+    case DS_LED_MODE_OFF:      return "off";
+    case DS_LED_MODE_HP:       return "hp";
+    case DS_LED_MODE_LOW_HP:   return "low_hp";
+    case DS_LED_MODE_COLD:     return "cold";
+    case DS_LED_MODE_HEAT:     return "heat";
+    case DS_LED_MODE_FREEZE:   return "freeze";
+    case DS_LED_MODE_FIRE:     return "fire";
+    case DS_LED_MODE_SHOCK:    return "shock";
+    case DS_LED_MODE_GLOOM:    return "gloom";
+    case DS_LED_MODE_GAMEOVER: return "gameover";
+    default:                   return "unknown";
+    }
+}
+
+static const char *ds_led_src_name(int src) {
+    switch (src) {
+    case DS_LED_SRC_NONE:          return "none";
+    case DS_LED_SRC_HP_LADDER:     return "hp_ladder";
+    case DS_LED_SRC_LOW_HP_1HEART: return "low_hp_1heart";
+    case DS_LED_SRC_LOW_HP_AUDIO:  return "low_hp_audio";
+    case DS_LED_SRC_HUD_LAYOUT:    return "hud_layout";
+    case DS_LED_SRC_AUDIO_ENV:     return "audio_env";
+    case DS_LED_SRC_PLAYER_VERB:   return "player_verb";
+    case DS_LED_SRC_GLOOM_HP_DROP: return "gloom_hp_drop";
+    case DS_LED_SRC_GAMEOVER:      return "gameover";
+    default:                       return "unknown";
+    }
+}
+
+static int ds_led_hazard_rank(int haz) {
+    switch (haz) {
+    case AUDIO_HAZARD_GLOOM:  return 6;
+    case AUDIO_HAZARD_FIRE:   return 5;
+    case AUDIO_HAZARD_SHOCK:  return 4;
+    case AUDIO_HAZARD_FREEZE: return 3;
+    case AUDIO_HAZARD_HEAT:   return 2;
+    case AUDIO_HAZARD_COLD:   return 1;
+    default:                  return 0;
+    }
+}
+
+static int ds_led_mode_for_hazard(int haz) {
+    switch (haz) {
+    case AUDIO_HAZARD_GLOOM:  return DS_LED_MODE_GLOOM;
+    case AUDIO_HAZARD_FIRE:   return DS_LED_MODE_FIRE;
+    case AUDIO_HAZARD_SHOCK:  return DS_LED_MODE_SHOCK;
+    case AUDIO_HAZARD_FREEZE: return DS_LED_MODE_FREEZE;
+    case AUDIO_HAZARD_HEAT:   return DS_LED_MODE_HEAT;
+    case AUDIO_HAZARD_COLD:   return DS_LED_MODE_COLD;
+    default:                  return DS_LED_MODE_HP;
+    }
+}
+
+static void ds_lightbar_log_transition(uint64_t now_ns, int mode, int src, uint32_t ttl_ms,
+                                       uint8_t r, uint8_t g, uint8_t b, int applied, const char *reason) {
+    if (mode == ds_led_log_mode && src == ds_led_log_src) return;
+    if (ds_led_log_ns != 0 && now_ns >= ds_led_log_ns && now_ns - ds_led_log_ns < 150000000ull &&
+        mode == ds_led_log_mode) {
+        return;
+    }
+    ds_led_log_mode = mode;
+    ds_led_log_src = src;
+    ds_led_log_ns = now_ns;
+    rt_log("input: DualSense LED hazard=%s source=%s ttl=%ums rgb=#%02X%02X%02X applied=%d reason=%s",
+           ds_led_mode_name(mode), ds_led_src_name(src), ttl_ms, r, g, b, applied, reason ? reason : "update");
+}
+
+static uint8_t ds_led_lerp_u8(int a, int b, float t) {
+    if (t < 0.0f) t = 0.0f;
+    if (t > 1.0f) t = 1.0f;
+    float v = (float)a + (float)(b - a) * t + 0.5f;
+    return v < 0.0f ? 0 : v > 255.0f ? 255 : (uint8_t)v;
+}
+
+static void ds_lightbar_clear_reason_locked(uint64_t now_ns, const char *reason) {
+    if (!ds_led_active) return;
+    ds_led_active = 0;
+    ds_led_last_rgb[0] = ds_led_last_rgb[1] = ds_led_last_rgb[2] = 0;
+    ds_led_last_ns = 0;
+    ds_led_resend_ns = 0;
+    ds_led_prev_hud_haz = AUDIO_HAZARD_NONE;
+    ds_led_prev_haz = AUDIO_HAZARD_NONE;
+    ds_led_prev_shocked = 0;
+    int applied = rh_set_led(0, 0, 0, 0);
+    if (now_ns != 0) {
+        ds_lightbar_log_transition(now_ns, DS_LED_MODE_OFF, DS_LED_SRC_NONE, 0u, 0, 0, 0, applied, reason);
+    }
+}
+
+static void ds_lightbar_clear_locked(void) {
+    ds_lightbar_clear_reason_locked(0, "reset");
+}
+
+/* Contextual DualSense Lightbar LED states (USB & Bluetooth):
+ * Game-extracted RGBA sources from H:\Zelda\romfs -> UI/LayoutArchive/Common.Product.140.Nin_NX_NVN.blarc.zs:
+ *   - GameOver_00_Color.bflan: f=0 Normal/Fire (#FF0C00), f=1 Freeze/Ice (#1EFFFF / #0099FF), f=2 Electric/Shock (#F2FF00)
+ *   - PaTempMeter_00_TempPattern.bflan: f=0 Cold (#007FFF), f=1 Heat (#FFA34D), f=2 Fire/Burn (#FF2020)
+ *   - PaHeartGaugeChildGauge_00_PinchLoop.bflan: 60-frame (1.0s) low-HP pulse envelope (f0->1 attack, f1..20 hold, f20..60 decay)
+ * Documented fallback (no plain RGB keyframe in BFLAN; heart break uses dark shader/texture):
+ *   - Gloom/Miasma crimson: #C80808 pulsing to #5A0303. */
+static void ds_lightbar_update_locked(uint64_t now_ns, const InputGameplayState *gs, int is_ds_active) {
+    int game_over = menu_cursor_game_over();
+    int in_cutscene = movie_playing() || menu_cursor_cutscene() ||
+                      (gs && (gs->flags & INPUT_PLAYER_IN_EVENT) != 0);
+    uint64_t bm = audio_mixer_blood_moon_ns();
+    if (bm && now_ns >= bm && (now_ns - bm) < 1500000000ull) in_cutscene = 1;
+    /* Keep RGB lightbar active in menus/Purah Pad/Pouch; turn off/neutral only during cutscenes,
+     * when Extended Haptics is disabled, or on window focus loss. */
+    if (!is_ds_active || !input_haptics_extended() || !ikb_foreground() || (in_cutscene && !game_over)) {
+        const char *why = !is_ds_active ? "pad_inactive"
+                        : !input_haptics_extended() ? "vanilla_mode"
+                        : !ikb_foreground() ? "window_unfocused"
+                        : "cutscene";
+        if (in_cutscene) ds_led_prev_hp_max = -1;
+        ds_lightbar_clear_reason_locked(now_ns, why);
+        return;
+    }
+    if (ds_led_active && ds_led_last_ns != 0 && now_ns >= ds_led_last_ns && now_ns - ds_led_last_ns < 33000000ull) {
+        return;
+    }
+
+    if (gs && (gs->flags & INPUT_PLAYER_FOUND) != 0 && gs->player_hp_max > 0) {
+        if (ds_led_prev_hp_max > 0 && gs->player_hp_max < ds_led_prev_hp_max &&
+            (ds_led_prev_hp_max - gs->player_hp_max) <= 16 && !menu_cursor_cutscene()) {
+            /* Live max-HP container reduction during active play -> Gloom heart-break override (4.0 s). */
+            ds_led_gloom_hp_until_ns = now_ns + 4000000000ull;
+        }
+        ds_led_prev_hp_max = gs->player_hp_max;
+    } else if (menu_cursor_cutscene()) {
+        ds_led_prev_hp_max = -1;
+    }
+
+    if (gs && gs->player_shocked) {
+        ds_led_shock_until_ns = now_ns + 450000000ull;
+        ds_led_prev_shocked = 1;
+    } else if (ds_led_prev_shocked) {
+        ds_led_prev_shocked = 0;
+        if (ds_led_shock_until_ns > now_ns + 150000000ull) {
+            ds_led_shock_until_ns = now_ns + 150000000ull;
+        }
+    }
+
+    int hud_haz = menu_cursor_hud_hazard();
+    int hud_temp_valid = menu_cursor_hud_temp_valid();
+    int in_pouch = menu_cursor_pouch();
+    if (ds_led_prev_hud_haz != AUDIO_HAZARD_NONE &&
+        ds_led_hazard_rank(hud_haz) < ds_led_hazard_rank(ds_led_prev_hud_haz)) {
+        /* HUD meter stepped down or cleared (e.g. fireball dissipated or armor/elixir equipped):
+         * immediately clear the matching audio hazard slot so audio_env does not fight the HUD transition. */
+        audio_mixer_hazard_clear(ds_led_prev_hud_haz);
+    }
+    ds_led_prev_hud_haz = hud_haz;
+
+    int audio_haz = AUDIO_HAZARD_NONE;
+    uint32_t audio_ttl_ms = 0;
+    uint64_t low_hp_ns = 0;
+    audio_mixer_hazard_telemetry(now_ns, &audio_haz, &audio_ttl_ms, &low_hp_ns);
+
+    if (hud_temp_valid) {
+        if (in_pouch && (audio_haz == AUDIO_HAZARD_FIRE || audio_haz == AUDIO_HAZARD_FREEZE ||
+                         audio_haz == AUDIO_HAZARD_HEAT || audio_haz == AUDIO_HAZARD_COLD)) {
+            /* While Pouch_00 is open, its live PaTempMeter_00 is authoritative for thermal states. */
+            audio_haz = AUDIO_HAZARD_NONE;
+            audio_ttl_ms = 0;
+        } else if (audio_haz == AUDIO_HAZARD_HEAT || audio_haz == AUDIO_HAZARD_COLD) {
+            /* When HUD PaTempMeter_00 is visible (non-Pro HUD), defer ambient HEAT/COLD to hud_layout
+             * so regional wind (Env_FieldWind_Cold) never overrides cold/heat resistance armor. */
+            audio_haz = AUDIO_HAZARD_NONE;
+            audio_ttl_ms = 0;
+        } else if ((hud_haz == AUDIO_HAZARD_HEAT && audio_haz == AUDIO_HAZARD_FREEZE) ||
+                   (hud_haz == AUDIO_HAZARD_COLD && audio_haz == AUDIO_HAZARD_FIRE)) {
+            /* Do not let a dying opposite-thermal audio cue fight an active HUD thermal state. */
+            audio_haz = AUDIO_HAZARD_NONE;
+            audio_ttl_ms = 0;
+        }
+    }
+
+    int haz = AUDIO_HAZARD_NONE;
+    int src = DS_LED_SRC_HP_LADDER;
+    uint32_t ttl_ms = 0;
+    const char *reason = "hp_gradient";
+
+    if (ds_led_gloom_hp_until_ns != 0 && now_ns < ds_led_gloom_hp_until_ns) {
+        haz = AUDIO_HAZARD_GLOOM;
+        src = DS_LED_SRC_GLOOM_HP_DROP;
+        ttl_ms = (uint32_t)((ds_led_gloom_hp_until_ns - now_ns) / 1000000ull);
+        reason = "gloom_max_hp_loss";
+    }
+    if (hud_haz != AUDIO_HAZARD_NONE && ds_led_hazard_rank(hud_haz) >= ds_led_hazard_rank(haz)) {
+        haz = hud_haz;
+        src = DS_LED_SRC_HUD_LAYOUT;
+        ttl_ms = 100u;
+        reason = (hud_haz == AUDIO_HAZARD_GLOOM) ? "hud_heart_prebreak" : "hud_temp_meter";
+    }
+    if (ds_led_shock_until_ns != 0 && now_ns < ds_led_shock_until_ns &&
+        ds_led_hazard_rank(AUDIO_HAZARD_SHOCK) >= ds_led_hazard_rank(haz)) {
+        haz = AUDIO_HAZARD_SHOCK;
+        src = DS_LED_SRC_PLAYER_VERB;
+        ttl_ms = (uint32_t)((ds_led_shock_until_ns - now_ns) / 1000000ull);
+        reason = "verb_interrupt_shock";
+    }
+    if (ds_led_prev_haz != AUDIO_HAZARD_NONE && audio_haz != AUDIO_HAZARD_NONE &&
+        ds_led_hazard_rank(audio_haz) < ds_led_hazard_rank(ds_led_prev_haz)) {
+        uint32_t full_ms = (audio_haz == AUDIO_HAZARD_SHOCK) ? 400u
+                         : (audio_haz == AUDIO_HAZARD_HEAT || audio_haz == AUDIO_HAZARD_COLD) ? 550u
+                         : (audio_haz == AUDIO_HAZARD_GLOOM) ? 950u : 650u;
+        if (audio_ttl_ms + 60u < full_ms) {
+            /* Guard against a stale lower-rank audio slot flashing after a higher hazard ends. */
+            audio_mixer_hazard_clear(audio_haz);
+            audio_haz = AUDIO_HAZARD_NONE;
+            audio_ttl_ms = 0;
+        }
+    }
+    if (audio_haz != AUDIO_HAZARD_NONE && ds_led_hazard_rank(audio_haz) > ds_led_hazard_rank(haz)) {
+        haz = audio_haz;
+        src = DS_LED_SRC_AUDIO_ENV;
+        ttl_ms = audio_ttl_ms;
+        reason = "audio_hazard_override";
+    }
+    ds_led_prev_haz = haz;
+
+    int mode = DS_LED_MODE_HP;
+    uint8_t r = 0, g = 200, b = 50;
+    if (game_over || (gs && gs->player_dead)) {
+        mode = DS_LED_MODE_GAMEOVER;
+        src = DS_LED_SRC_GAMEOVER;
+        ttl_ms = 0u;
+        if (haz == AUDIO_HAZARD_FREEZE || haz == AUDIO_HAZARD_COLD) {
+            r = 30; g = 232; b = 255;       /* Ice/Cold Game Over: cyan / light ice-blue (GameOver_00_Color.bflan f=1.0) */
+            reason = "gameover_ice";
+        } else if (haz == AUDIO_HAZARD_SHOCK) {
+            r = 216; g = 255; b = 0;        /* Electric/Shock Game Over: yellow-green (GameOver_00_Color.bflan f=2.0) */
+            reason = "gameover_shock";
+        } else if (haz == AUDIO_HAZARD_GLOOM) {
+            r = 200; g = 8; b = 8;          /* Gloom Game Over: deep crimson (documented fallback) */
+            reason = "gameover_gloom";
+        } else {
+            r = 255; g = 12; b = 0;         /* Normal/Fire Game Over: GameOver_00_Color.bflan f=0.0 */
+            reason = "gameover_normal";
+        }
+    } else if (haz != AUDIO_HAZARD_NONE) {
+        mode = ds_led_mode_for_hazard(haz);
+        if (haz == AUDIO_HAZARD_GLOOM) {
+            /* Gloom damage / gloom-corrupted hearts: deep crimson pulsing smoothly (~1.25 Hz). */
+            float phase = fmodf((float)(now_ns % 800000000ull) / 800000000.0f, 1.0f);
+            float pulse = 0.45f + 0.55f * (0.5f + 0.5f * sinf(phase * 6.2831853f));
+            r = (uint8_t)(200.0f * pulse + 0.5f);
+            g = (uint8_t)(8.0f * pulse + 0.5f);
+            b = (uint8_t)(8.0f * pulse + 0.5f);
+        } else if (haz == AUDIO_HAZARD_FIRE) {
+            /* Fire / burning: bright orange-red flame tint (#FF4A14), distinct from low-HP coral & Gloom crimson. */
+            float phase = fmodf((float)(now_ns % 400000000ull) / 400000000.0f, 1.0f);
+            float flick = 0.88f + 0.12f * sinf(phase * 6.2831853f);
+            r = (uint8_t)(255.0f * flick + 0.5f);
+            g = (uint8_t)(74.0f * flick + 0.5f);
+            b = (uint8_t)(20.0f * flick + 0.5f);
+        } else if (haz == AUDIO_HAZARD_SHOCK) {
+            /* Electric / shock: yellow-green (#D8FF00, GameOver_00_Color.bflan f=2.0) with gentle pulse. */
+            float phase = fmodf((float)(now_ns % 320000000ull) / 320000000.0f, 1.0f);
+            float zap = 0.72f + 0.28f * (0.5f + 0.5f * sinf(phase * 6.2831853f));
+            r = (uint8_t)(216.0f * zap + 0.5f);
+            g = (uint8_t)(255.0f * zap + 0.5f);
+            b = 0;
+        } else if (haz == AUDIO_HAZARD_FREEZE) {
+            /* Freeze / ice: cyan / light ice-blue (#1EE8FF, GameOver_00_Color.bflan f=1.0). */
+            r = 30; g = 232; b = 255;
+        } else if (haz == AUDIO_HAZARD_HEAT) {
+            /* Heat environment/status: warm orange (#FF9624, PaTempMeter_00_TempPattern.bflan f=1.0). */
+            r = 255; g = 150; b = 36;
+        } else if (haz == AUDIO_HAZARD_COLD) {
+            /* Cold / unbearable cold: cyan / light ice-blue (#00C8FF, PaTempMeter_00_TempPattern.bflan f=0.0). */
+            r = 0; g = 200; b = 255;
+        }
+    } else {
+        float hp_pct = 1.0f;
+        int low_hp_audio = (low_hp_ns != 0 && now_ns >= low_hp_ns && now_ns - low_hp_ns < 2200000000ull);
+        int one_heart = 0;
+        if (gs && gs->player_hp >= 0 && gs->player_hp_max > 0) {
+            hp_pct = (float)gs->player_hp / (float)gs->player_hp_max;
+            if (hp_pct < 0.0f) hp_pct = 0.0f;
+            if (hp_pct > 1.0f) hp_pct = 1.0f;
+            /* Strictly <= 1 heart (4 quarter-hearts) or active low-HP warning audio; do not strobe at 2..3 hearts. */
+            one_heart = (gs->player_hp > 0 && gs->player_hp <= 4);
+        }
+        if (low_hp_audio || one_heart) {
+            mode = DS_LED_MODE_LOW_HP;
+            src = low_hp_audio ? DS_LED_SRC_LOW_HP_AUDIO : DS_LED_SRC_LOW_HP_1HEART;
+            ttl_ms = low_hp_audio ? (uint32_t)((2200000000ull - (now_ns - low_hp_ns)) / 1000000ull) : 1000u;
+            reason = low_hp_audio ? "heart_alert_audio" : "one_heart_pinch";
+            /* Smooth 1.0s heartbeat synced to PaHeartGaugeChildGauge_00_PinchLoop.bflan (no harsh strobe). */
+            uint64_t anchor = low_hp_audio ? low_hp_ns : 0ull;
+            uint64_t elapsed = (now_ns >= anchor) ? (now_ns - anchor) : now_ns;
+            float u = (float)(elapsed % 1000000000ull) / 1000000000.0f;
+            float env = (u < 0.12f) ? (0.5f - 0.5f * cosf((u / 0.12f) * 3.1415926f))
+                      : (u < 0.34f) ? 1.0f
+                      : (0.5f + 0.5f * cosf(((u - 0.34f) / 0.66f) * 3.1415926f));
+            float br = 0.42f + 0.58f * env;
+            r = (uint8_t)(240.0f * br + 0.5f);
+            g = (uint8_t)(70.0f * br + 0.5f);
+            b = (uint8_t)(32.0f * br + 0.5f);
+        } else if (hp_pct <= 0.25f) {
+            float t = hp_pct / 0.25f;
+            r = ds_led_lerp_u8(240, 255, t);
+            g = ds_led_lerp_u8(70, 140, t);
+            b = ds_led_lerp_u8(32, 20, t);
+        } else if (hp_pct <= 0.50f) {
+            float t = (hp_pct - 0.25f) / 0.25f;
+            r = ds_led_lerp_u8(255, 245, t);
+            g = ds_led_lerp_u8(140, 220, t);
+            b = ds_led_lerp_u8(20, 24, t);
+        } else if (hp_pct <= 0.75f) {
+            float t = (hp_pct - 0.50f) / 0.25f;
+            r = ds_led_lerp_u8(245, 138, t);
+            g = ds_led_lerp_u8(220, 230, t);
+            b = ds_led_lerp_u8(24, 30, t);
+        } else {
+            float t = (hp_pct - 0.75f) / 0.25f;
+            r = ds_led_lerp_u8(138, 0, t);
+            g = ds_led_lerp_u8(230, 200, t);
+            b = ds_led_lerp_u8(30, 50, t);
+        }
+    }
+
+    int diff = abs((int)r - (int)ds_led_last_rgb[0]) +
+               abs((int)g - (int)ds_led_last_rgb[1]) +
+               abs((int)b - (int)ds_led_last_rgb[2]);
+    int state_changed = (mode != ds_led_log_mode || src != ds_led_log_src);
+    int periodic_refresh = (ds_led_resend_ns == 0 || now_ns < ds_led_resend_ns ||
+                            now_ns - ds_led_resend_ns >= 1000000000ull);
+    if (!ds_led_active || diff >= 4 || state_changed || periodic_refresh) {
+        ds_led_active = 1;
+        ds_led_last_rgb[0] = r;
+        ds_led_last_rgb[1] = g;
+        ds_led_last_rgb[2] = b;
+        ds_led_last_ns = now_ns;
+        ds_led_resend_ns = now_ns;
+        int applied = rh_set_led(r, g, b, 1);
+        ds_lightbar_log_transition(now_ns, mode, src, ttl_ms, r, g, b, applied, reason);
+    }
+}
+
 static void ds_parts15_reset(void) {
     pad_trig_down[0] = pad_trig_down[1] = 0;
     ds_pulse_kind[0] = ds_pulse_kind[1] = DS_PULSE_NONE;
@@ -1653,6 +2034,7 @@ static void ds_parts15_reset(void) {
     ds_last_cannon_fire_ns = 0;
     vcm_burst_kind = VCM_BURST_NONE;
     rh_vcm_burst_end(0);
+    ds_lightbar_clear_locked();
     ds_adaptive_was_on = 0;
     if (ds_triggers_engaged) {
         ds_triggers_engaged = 0;
@@ -1681,6 +2063,7 @@ static void ds_parts15_step_locked(uint64_t now_ns, int16_t raw_l2, int16_t raw_
     if (!input_haptics_extended()) {
         (void)input_take_gameplay_events();
         rh_audio_vcm_clear();
+        ds_lightbar_clear_locked();
         if (ds_triggers_engaged || vcm_burst_kind != VCM_BURST_NONE) ds_parts15_reset();
         if (is_ds_active) {
             rh_trigger_mute_tri(0, 250u);
@@ -1697,7 +2080,7 @@ static void ds_parts15_step_locked(uint64_t now_ns, int16_t raw_l2, int16_t raw_
         }
     }
 
-    if (!input_haptics_body_on()) {
+    if (!input_haptics_body_on() || menu_cursor_pouch()) {
         if (vcm_burst_kind != VCM_BURST_NONE) {
             vcm_burst_kind = VCM_BURST_NONE;
             rh_vcm_burst_end(0);
@@ -1712,6 +2095,7 @@ static void ds_parts15_step_locked(uint64_t now_ns, int16_t raw_l2, int16_t raw_
     int entered_nonplay = nonplay && !ds_was_nonplay;
     ds_was_nonplay = nonplay;
     if (nonplay) gev = 0;
+    ds_lightbar_update_locked(now_ns, &gs, is_ds_active);
 
     if (!is_ds_active || !trig_kicks_on) {
         ds_adaptive_was_on = 0;
@@ -3055,6 +3439,59 @@ int input_haptics_speaker_on(void) {
     static unsigned seen = ~0u;
     static int on = 1;
     return cfg_flag_cached("TOTK_HAPTICS_SPEAKER", &seen, &on);
+}
+
+int input_haptics_sensor_on(void) {
+    static unsigned seen = ~0u;
+    static int on = 1;
+    return input_haptics_extended() && input_haptics_body_on() &&
+           cfg_flag_cached("TOTK_HAPTICS_SENSOR", &seen, &on);
+}
+
+int input_haptics_rain_speaker_on(void) {
+    static unsigned seen = ~0u;
+    static int on = 0;
+    return input_haptics_extended() && input_haptics_speaker_on() &&
+           input_speaker_routing() != INPUT_SPEAKER_GAME &&
+           cfg_flag_cached("TOTK_HAPTICS_RAIN_SPEAKER", &seen, &on);
+}
+
+static int cfg_loco_mode_cached(const char *key, unsigned *seen, int *mode, int def_mode) {
+    unsigned ver = cfg_version();
+    if (*seen != ver) {
+        const char *v = cfg_value(key);
+        if (v && !strcmp(v, "always")) *mode = INPUT_HAPTICS_LOCO_ALWAYS;
+        else if (v && !strcmp(v, "off")) *mode = INPUT_HAPTICS_LOCO_OFF;
+        else if (v && !strcmp(v, "sprint")) *mode = INPUT_HAPTICS_LOCO_SPRINT;
+        else *mode = def_mode;
+        *seen = ver;
+    }
+    return *mode;
+}
+
+int input_haptics_walk_mode(void) {
+    static unsigned seen = ~0u;
+    static int mode = INPUT_HAPTICS_LOCO_SPRINT;
+    return cfg_loco_mode_cached("TOTK_HAPTICS_WALK", &seen, &mode, INPUT_HAPTICS_LOCO_SPRINT);
+}
+
+int input_haptics_climb_mode(void) {
+    static unsigned seen = ~0u;
+    static int mode = INPUT_HAPTICS_LOCO_ALWAYS;
+    return cfg_loco_mode_cached("TOTK_HAPTICS_CLIMB", &seen, &mode, INPUT_HAPTICS_LOCO_ALWAYS);
+}
+
+int input_haptics_sensor_priority(void) {
+    static unsigned seen = ~0u;
+    static int prio = INPUT_SENSOR_PRIO_GAME_FIRST;
+    unsigned ver = cfg_version();
+    if (seen != ver) {
+        const char *v = cfg_value("TOTK_HAPTICS_SENSOR_PRIORITY");
+        if (v && !strcmp(v, "sensor_first")) prio = INPUT_SENSOR_PRIO_SENSOR_FIRST;
+        else prio = INPUT_SENSOR_PRIO_GAME_FIRST;
+        seen = ver;
+    }
+    return prio;
 }
 
 int input_speaker_routing(void) {

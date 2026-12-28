@@ -86,7 +86,21 @@
     [UI_MENU_HD_OPT_MOTOR_STRENGTH_DESC] = "100% = as the game sends it. Raise it if the rumble feels weak.", \
     [UI_MENU_HD_OPT_XBOX_DETAIL] = "Detail on main motor", \
     [UI_MENU_HD_OPT_XBOX_ACCENTS] = "Hit accents", \
-    [UI_MENU_HD_OPT_XBOX_TRIGGER_MIX] = "Trigger rumble"
+    [UI_MENU_HD_OPT_XBOX_TRIGGER_MIX] = "Trigger rumble", \
+    [UI_MENU_HAPTICS_SENSOR] = "Sensor vibration", \
+    [UI_MENU_HAPTICS_SENSOR_DESC] = "Enables gradual proximity-scaled vibration pulses for Purah Pad Sensor pings.", \
+    [UI_MENU_HAPTICS_WALK] = "Walking haptics", \
+    [UI_MENU_HAPTICS_WALK_DESC] = "Controls footstep haptics: Always (walk and sprint), Sprinting Only, or Off.", \
+    [UI_MENU_HAPTICS_CLIMB] = "Climbing haptics", \
+    [UI_MENU_HAPTICS_CLIMB_DESC] = "Controls climbing haptics: Always, Sprinting Only (climb dashes/jumps), or Off.", \
+    [UI_MENU_HAPTICS_LOCO_ALWAYS] = "Always", \
+    [UI_MENU_HAPTICS_LOCO_SPRINT] = "Sprinting Only", \
+    [UI_MENU_HAPTICS_SENSOR_PRIO] = "Sensor priority", \
+    [UI_MENU_HAPTICS_SENSOR_PRIO_DESC] = "Sensor First: sensor pings can override sprint/locomotion. Game First: yields to sprint/locomotion and other haptics. Always respects game mute.", \
+    [UI_MENU_HAPTICS_SENSOR_FIRST] = "Sensor First", \
+    [UI_MENU_HAPTICS_GAME_FIRST] = "Game First", \
+    [UI_MENU_HAPTICS_RAIN_SPEAKER] = "Rain speaker audio", \
+    [UI_MENU_HAPTICS_RAIN_SPEAKER_DESC] = "Routes outdoor rain audio (Env_Rain_Near) to the DualSense speaker when speaker routing is enabled."
 
 #define HD_RUMBLE_PT_BR_TEXTS \
     [UI_MENU_GROUP_HD_RUMBLE] = "Vibração", \
@@ -167,7 +181,21 @@
     [UI_MENU_HD_OPT_MOTOR_STRENGTH_DESC] = "100% = como o jogo envia. Aumente se a vibração parecer fraca.", \
     [UI_MENU_HD_OPT_XBOX_DETAIL] = "Detalhe no motor principal", \
     [UI_MENU_HD_OPT_XBOX_ACCENTS] = "Ênfase em impactos", \
-    [UI_MENU_HD_OPT_XBOX_TRIGGER_MIX] = "Vibração nos gatilhos"
+    [UI_MENU_HD_OPT_XBOX_TRIGGER_MIX] = "Vibração nos gatilhos", \
+    [UI_MENU_HAPTICS_SENSOR] = "Vibração do sensor", \
+    [UI_MENU_HAPTICS_SENSOR_DESC] = "Ativa pulsos graduais de vibração por proximidade para os alertas do Sensor Purah.", \
+    [UI_MENU_HAPTICS_WALK] = "Vibração ao andar", \
+    [UI_MENU_HAPTICS_WALK_DESC] = "Controla a vibração dos passos: Sempre, Apenas correndo ou Desligado.", \
+    [UI_MENU_HAPTICS_CLIMB] = "Vibração ao escalar", \
+    [UI_MENU_HAPTICS_CLIMB_DESC] = "Controla a vibração ao escalar: Sempre, Apenas correndo (saltos) ou Desligado.", \
+    [UI_MENU_HAPTICS_LOCO_ALWAYS] = "Sempre", \
+    [UI_MENU_HAPTICS_LOCO_SPRINT] = "Apenas correndo", \
+    [UI_MENU_HAPTICS_SENSOR_PRIO] = "Prioridade do sensor", \
+    [UI_MENU_HAPTICS_SENSOR_PRIO_DESC] = "Sensor primeiro: sobrepõe corrida/passos. Jogo primeiro: cede a outras vibrações. Sempre respeita o mudo do jogo.", \
+    [UI_MENU_HAPTICS_SENSOR_FIRST] = "Sensor primeiro", \
+    [UI_MENU_HAPTICS_GAME_FIRST] = "Jogo primeiro", \
+    [UI_MENU_HAPTICS_RAIN_SPEAKER] = "Chuva no alto-falante", \
+    [UI_MENU_HAPTICS_RAIN_SPEAKER_DESC] = "Envia o áudio de chuva ao ar livre para o alto-falante do DualSense."
 
 #define HD_RUMBLE_RU_TEXTS \
     [UI_MENU_GROUP_HD_RUMBLE] = "Вибрация", \
@@ -248,7 +276,21 @@
     [UI_MENU_HD_OPT_MOTOR_STRENGTH_DESC] = "100% = как отправляет игра. Увеличьте, если вибрация кажется слабой.", \
     [UI_MENU_HD_OPT_XBOX_DETAIL] = "Детали на основном моторе", \
     [UI_MENU_HD_OPT_XBOX_ACCENTS] = "Акценты ударов", \
-    [UI_MENU_HD_OPT_XBOX_TRIGGER_MIX] = "Вибрация курков"
+    [UI_MENU_HD_OPT_XBOX_TRIGGER_MIX] = "Вибрация курков", \
+    [UI_MENU_HAPTICS_SENSOR] = "Вибрация сенсора", \
+    [UI_MENU_HAPTICS_SENSOR_DESC] = "Включает плавно нарастающую вибрацию для сигналов сенсора Планшета Пуры.", \
+    [UI_MENU_HAPTICS_WALK] = "Вибрация шагов", \
+    [UI_MENU_HAPTICS_WALK_DESC] = "Вибрация при ходьбе и беге: Всегда, Только спринт или Выкл.", \
+    [UI_MENU_HAPTICS_CLIMB] = "Вибрация лазания", \
+    [UI_MENU_HAPTICS_CLIMB_DESC] = "Вибрация при лазании: Всегда, Только рывки или Выкл.", \
+    [UI_MENU_HAPTICS_LOCO_ALWAYS] = "Всегда", \
+    [UI_MENU_HAPTICS_LOCO_SPRINT] = "Только спринт", \
+    [UI_MENU_HAPTICS_SENSOR_PRIO] = "Приоритет сенсора", \
+    [UI_MENU_HAPTICS_SENSOR_PRIO_DESC] = "Сенсор важнее: перекрывает бег и шаги. Игра важнее: уступает другим эффектам. Всегда учитывает тишину игры.", \
+    [UI_MENU_HAPTICS_SENSOR_FIRST] = "Сенсор важнее", \
+    [UI_MENU_HAPTICS_GAME_FIRST] = "Игра важнее", \
+    [UI_MENU_HAPTICS_RAIN_SPEAKER] = "Дождь в динамике", \
+    [UI_MENU_HAPTICS_RAIN_SPEAKER_DESC] = "Выводит звук дождя на улице на динамик DualSense."
 
 #define HD_RUMBLE_ZH_HANS_TEXTS \
     [UI_MENU_GROUP_HD_RUMBLE] = "震动", \
@@ -326,7 +368,21 @@
     [UI_MENU_HD_OPT_MOTOR_STRENGTH_DESC] = "100% = 游戏原始输出。如果震动偏弱可调高。", \
     [UI_MENU_HD_OPT_XBOX_DETAIL] = "主马达细节", \
     [UI_MENU_HD_OPT_XBOX_ACCENTS] = "打击强调", \
-    [UI_MENU_HD_OPT_XBOX_TRIGGER_MIX] = "扳机震动"
+    [UI_MENU_HD_OPT_XBOX_TRIGGER_MIX] = "扳机震动", \
+    [UI_MENU_HAPTICS_SENSOR] = "感应器震动", \
+    [UI_MENU_HAPTICS_SENSOR_DESC] = "为普尔亚平板感应器提示开启随距离渐强的震动脉冲。", \
+    [UI_MENU_HAPTICS_WALK] = "行走震动", \
+    [UI_MENU_HAPTICS_WALK_DESC] = "控制脚步震动：始终开启、仅冲刺或关闭。", \
+    [UI_MENU_HAPTICS_CLIMB] = "攀爬震动", \
+    [UI_MENU_HAPTICS_CLIMB_DESC] = "控制攀爬震动：始终开启、仅冲刺跳跃或关闭。", \
+    [UI_MENU_HAPTICS_LOCO_ALWAYS] = "始终", \
+    [UI_MENU_HAPTICS_LOCO_SPRINT] = "仅冲刺", \
+    [UI_MENU_HAPTICS_SENSOR_PRIO] = "感应器优先级", \
+    [UI_MENU_HAPTICS_SENSOR_PRIO_DESC] = "感应器优先：可覆盖冲刺与移动震动；游戏优先：让位给其他震动。始终遵循游戏静音。", \
+    [UI_MENU_HAPTICS_SENSOR_FIRST] = "感应器优先", \
+    [UI_MENU_HAPTICS_GAME_FIRST] = "游戏优先", \
+    [UI_MENU_HAPTICS_RAIN_SPEAKER] = "雨声扬声器输出", \
+    [UI_MENU_HAPTICS_RAIN_SPEAKER_DESC] = "在启用手柄扬声器时将户外雨声路由至 DualSense 扬声器。"
 
 #define HD_RUMBLE_DE_TEXTS \
     [UI_MENU_GROUP_HD_RUMBLE] = "Vibration", \
@@ -407,7 +463,21 @@
     [UI_MENU_HD_OPT_MOTOR_STRENGTH_DESC] = "100% = wie vom Spiel gesendet. Erhöhen, falls die Vibration zu schwach ist.", \
     [UI_MENU_HD_OPT_XBOX_DETAIL] = "Details am Hauptmotor", \
     [UI_MENU_HD_OPT_XBOX_ACCENTS] = "Trefferakzente", \
-    [UI_MENU_HD_OPT_XBOX_TRIGGER_MIX] = "Trigger-Vibration"
+    [UI_MENU_HD_OPT_XBOX_TRIGGER_MIX] = "Trigger-Vibration", \
+    [UI_MENU_HAPTICS_SENSOR] = "Sensor-Vibration", \
+    [UI_MENU_HAPTICS_SENSOR_DESC] = "Aktiviert allmählich stärker werdende Vibrationsimpulse für PurahPad-Sensorsignale.", \
+    [UI_MENU_HAPTICS_WALK] = "Schritt-Haptik", \
+    [UI_MENU_HAPTICS_WALK_DESC] = "Steuert Schritt-Haptik: Immer, Nur beim Sprinten oder Aus.", \
+    [UI_MENU_HAPTICS_CLIMB] = "Kletter-Haptik", \
+    [UI_MENU_HAPTICS_CLIMB_DESC] = "Steuert Kletter-Haptik: Immer, Nur bei Sprüngen oder Aus.", \
+    [UI_MENU_HAPTICS_LOCO_ALWAYS] = "Immer", \
+    [UI_MENU_HAPTICS_LOCO_SPRINT] = "Nur beim Sprinten", \
+    [UI_MENU_HAPTICS_SENSOR_PRIO] = "Sensor-Priorität", \
+    [UI_MENU_HAPTICS_SENSOR_PRIO_DESC] = "Sensor zuerst: überschreibt Sprint/Schritte. Spiel zuerst: weicht anderer Haptik. Beachtet stets Spiel-Stumm.", \
+    [UI_MENU_HAPTICS_SENSOR_FIRST] = "Sensor zuerst", \
+    [UI_MENU_HAPTICS_GAME_FIRST] = "Spiel zuerst", \
+    [UI_MENU_HAPTICS_RAIN_SPEAKER] = "Regen-Lautsprecher", \
+    [UI_MENU_HAPTICS_RAIN_SPEAKER_DESC] = "Leitet Regen im Freien an den DualSense-Lautsprecher weiter."
 
 #define HD_RUMBLE_FR_TEXTS \
     [UI_MENU_GROUP_HD_RUMBLE] = "Vibrations", \
@@ -488,7 +558,21 @@
     [UI_MENU_HD_OPT_MOTOR_STRENGTH_DESC] = "100% = tel qu'envoyé par le jeu. Augmentez si les vibrations semblent faibles.", \
     [UI_MENU_HD_OPT_XBOX_DETAIL] = "Détails sur le moteur principal", \
     [UI_MENU_HD_OPT_XBOX_ACCENTS] = "Accents d'impact", \
-    [UI_MENU_HD_OPT_XBOX_TRIGGER_MIX] = "Vibrations des gâchettes"
+    [UI_MENU_HD_OPT_XBOX_TRIGGER_MIX] = "Vibrations des gâchettes", \
+    [UI_MENU_HAPTICS_SENSOR] = "Vibration du détecteur", \
+    [UI_MENU_HAPTICS_SENSOR_DESC] = "Active des impulsions de vibration graduelles selon la proximité pour le détecteur de la tablette Pru'ha.", \
+    [UI_MENU_HAPTICS_WALK] = "Haptique de marche", \
+    [UI_MENU_HAPTICS_WALK_DESC] = "Contrôle les pas : Toujours, Sprint uniquement ou Désactivé.", \
+    [UI_MENU_HAPTICS_CLIMB] = "Haptique d'escalade", \
+    [UI_MENU_HAPTICS_CLIMB_DESC] = "Contrôle l'escalade : Toujours, Sprint uniquement (sauts) ou Désactivé.", \
+    [UI_MENU_HAPTICS_LOCO_ALWAYS] = "Toujours", \
+    [UI_MENU_HAPTICS_LOCO_SPRINT] = "Sprint uniquement", \
+    [UI_MENU_HAPTICS_SENSOR_PRIO] = "Priorité du détecteur", \
+    [UI_MENU_HAPTICS_SENSOR_PRIO_DESC] = "Détecteur d'abord : remplace course/pas. Jeu d'abord : cède aux autres vibrations. Respecte toujours le silence du jeu.", \
+    [UI_MENU_HAPTICS_SENSOR_FIRST] = "Détecteur d'abord", \
+    [UI_MENU_HAPTICS_GAME_FIRST] = "Jeu d'abord", \
+    [UI_MENU_HAPTICS_RAIN_SPEAKER] = "Pluie sur haut-parleur", \
+    [UI_MENU_HAPTICS_RAIN_SPEAKER_DESC] = "Envoie le son de la pluie extérieure au haut-parleur de la DualSense."
 
 #define HD_RUMBLE_ES_TEXTS \
     [UI_MENU_GROUP_HD_RUMBLE] = "Vibración", \
@@ -569,7 +653,21 @@
     [UI_MENU_HD_OPT_MOTOR_STRENGTH_DESC] = "100% = tal como lo envía el juego. Súbelo si la vibración se nota débil.", \
     [UI_MENU_HD_OPT_XBOX_DETAIL] = "Detalle en el motor principal", \
     [UI_MENU_HD_OPT_XBOX_ACCENTS] = "Acentos de golpe", \
-    [UI_MENU_HD_OPT_XBOX_TRIGGER_MIX] = "Vibración en gatillos"
+    [UI_MENU_HD_OPT_XBOX_TRIGGER_MIX] = "Vibración en gatillos", \
+    [UI_MENU_HAPTICS_SENSOR] = "Vibración del sensor", \
+    [UI_MENU_HAPTICS_SENSOR_DESC] = "Activa pulsos graduales de vibración según la proximidad para los avisos del sensor de la tableta de Prunia.", \
+    [UI_MENU_HAPTICS_WALK] = "Háptica al caminar", \
+    [UI_MENU_HAPTICS_WALK_DESC] = "Controla los pasos: Siempre, Solo al esprintar o Desactivado.", \
+    [UI_MENU_HAPTICS_CLIMB] = "Háptica al escalar", \
+    [UI_MENU_HAPTICS_CLIMB_DESC] = "Controla la escalada: Siempre, Solo al impulsar o Desactivado.", \
+    [UI_MENU_HAPTICS_LOCO_ALWAYS] = "Siempre", \
+    [UI_MENU_HAPTICS_LOCO_SPRINT] = "Solo al esprintar", \
+    [UI_MENU_HAPTICS_SENSOR_PRIO] = "Prioridad del sensor", \
+    [UI_MENU_HAPTICS_SENSOR_PRIO_DESC] = "Sensor primero: sustituye carrera/pasos. Juego primero: cede a otras vibraciones. Siempre respeta el silencio del juego.", \
+    [UI_MENU_HAPTICS_SENSOR_FIRST] = "Sensor primero", \
+    [UI_MENU_HAPTICS_GAME_FIRST] = "Juego primero", \
+    [UI_MENU_HAPTICS_RAIN_SPEAKER] = "Lluvia en altavoz", \
+    [UI_MENU_HAPTICS_RAIN_SPEAKER_DESC] = "Envía el sonido de lluvia exterior al altavoz del DualSense."
 
 #define HD_RUMBLE_IT_TEXTS \
     [UI_MENU_GROUP_HD_RUMBLE] = "Vibrazione", \
@@ -650,7 +748,21 @@
     [UI_MENU_HD_OPT_MOTOR_STRENGTH_DESC] = "100% = come inviato dal gioco. Aumenta se la vibrazione sembra debole.", \
     [UI_MENU_HD_OPT_XBOX_DETAIL] = "Dettaglio sul motore principale", \
     [UI_MENU_HD_OPT_XBOX_ACCENTS] = "Accenti sugli impatti", \
-    [UI_MENU_HD_OPT_XBOX_TRIGGER_MIX] = "Vibrazione grilletti"
+    [UI_MENU_HD_OPT_XBOX_TRIGGER_MIX] = "Vibrazione grilletti", \
+    [UI_MENU_HAPTICS_SENSOR] = "Vibrazione sensore", \
+    [UI_MENU_HAPTICS_SENSOR_DESC] = "Attiva impulsi di vibrazione graduali in base alla prossimità per i segnali del sensore della tavoletta di Pruna.", \
+    [UI_MENU_HAPTICS_WALK] = "Aptica passi", \
+    [UI_MENU_HAPTICS_WALK_DESC] = "Controlla i passi: Sempre, Solo corsa o Disattivato.", \
+    [UI_MENU_HAPTICS_CLIMB] = "Aptica arrampicata", \
+    [UI_MENU_HAPTICS_CLIMB_DESC] = "Controlla l'arrampicata: Sempre, Solo scatti o Disattivato.", \
+    [UI_MENU_HAPTICS_LOCO_ALWAYS] = "Sempre", \
+    [UI_MENU_HAPTICS_LOCO_SPRINT] = "Solo corsa", \
+    [UI_MENU_HAPTICS_SENSOR_PRIO] = "Priorità sensore", \
+    [UI_MENU_HAPTICS_SENSOR_PRIO_DESC] = "Sensore prima: sostituisce corsa/passi. Gioco prima: cede ad altri effetti. Rispetta sempre il silenzio di gioco.", \
+    [UI_MENU_HAPTICS_SENSOR_FIRST] = "Sensore prima", \
+    [UI_MENU_HAPTICS_GAME_FIRST] = "Gioco prima", \
+    [UI_MENU_HAPTICS_RAIN_SPEAKER] = "Pioggia su altoparlante", \
+    [UI_MENU_HAPTICS_RAIN_SPEAKER_DESC] = "Invia l'audio della pioggia all'aperto all'altoparlante DualSense."
 
 #define HD_RUMBLE_NL_TEXTS \
     [UI_MENU_GROUP_HD_RUMBLE] = "Trillen", \
@@ -731,7 +843,21 @@
     [UI_MENU_HD_OPT_MOTOR_STRENGTH_DESC] = "100% = zoals de game het stuurt. Verhoog als trillen zwak voelt.", \
     [UI_MENU_HD_OPT_XBOX_DETAIL] = "Detail op hoofdmotor", \
     [UI_MENU_HD_OPT_XBOX_ACCENTS] = "Trefferaccenten", \
-    [UI_MENU_HD_OPT_XBOX_TRIGGER_MIX] = "Triggertrillen"
+    [UI_MENU_HD_OPT_XBOX_TRIGGER_MIX] = "Triggertrillen", \
+    [UI_MENU_HAPTICS_SENSOR] = "Sensortrillen", \
+    [UI_MENU_HAPTICS_SENSOR_DESC] = "Schakelt geleidelijke trillingspulsen op basis van nabijheid in voor Purah-padsensorsignalen.", \
+    [UI_MENU_HAPTICS_WALK] = "Loophaptiek", \
+    [UI_MENU_HAPTICS_WALK_DESC] = "Regelt voetstappen: Altijd, Alleen sprinten of Uit.", \
+    [UI_MENU_HAPTICS_CLIMB] = "Klimhaptiek", \
+    [UI_MENU_HAPTICS_CLIMB_DESC] = "Regelt klimmen: Altijd, Alleen klimsprongen of Uit.", \
+    [UI_MENU_HAPTICS_LOCO_ALWAYS] = "Altijd", \
+    [UI_MENU_HAPTICS_LOCO_SPRINT] = "Alleen sprinten", \
+    [UI_MENU_HAPTICS_SENSOR_PRIO] = "Sensorprioriteit", \
+    [UI_MENU_HAPTICS_SENSOR_PRIO_DESC] = "Sensor eerst: vervangt sprint/stappen. Spel eerst: wijkt voor andere haptiek. Respecteert altijd speldemping.", \
+    [UI_MENU_HAPTICS_SENSOR_FIRST] = "Sensor eerst", \
+    [UI_MENU_HAPTICS_GAME_FIRST] = "Spel eerst", \
+    [UI_MENU_HAPTICS_RAIN_SPEAKER] = "Regen via speaker", \
+    [UI_MENU_HAPTICS_RAIN_SPEAKER_DESC] = "Stuurt regengeluid buiten naar de DualSense-speaker."
 
 #define HD_RUMBLE_JA_TEXTS \
     [UI_MENU_GROUP_HD_RUMBLE] = "振動", \
@@ -811,7 +937,21 @@
     [UI_MENU_HD_OPT_MOTOR_STRENGTH_DESC] = "100% = ゲーム出力そのまま。弱く感じる場合は上げてください。", \
     [UI_MENU_HD_OPT_XBOX_DETAIL] = "メインモーターの詳細表現", \
     [UI_MENU_HD_OPT_XBOX_ACCENTS] = "打撃アクセント", \
-    [UI_MENU_HD_OPT_XBOX_TRIGGER_MIX] = "トリガー振動"
+    [UI_MENU_HD_OPT_XBOX_TRIGGER_MIX] = "トリガー振動", \
+    [UI_MENU_HAPTICS_SENSOR] = "センサー振動", \
+    [UI_MENU_HAPTICS_SENSOR_DESC] = "プルアパッドのセンサー反応に応じて距離で強弱が変わる振動パルスを有効にします。", \
+    [UI_MENU_HAPTICS_WALK] = "歩行ハプティクス", \
+    [UI_MENU_HAPTICS_WALK_DESC] = "足音振動を制御：常時、ダッシュ時のみ、またはオフ。", \
+    [UI_MENU_HAPTICS_CLIMB] = "登攀ハプティクス", \
+    [UI_MENU_HAPTICS_CLIMB_DESC] = "壁登り振動を制御：常時、ジャンプ時のみ、またはオフ。", \
+    [UI_MENU_HAPTICS_LOCO_ALWAYS] = "常時", \
+    [UI_MENU_HAPTICS_LOCO_SPRINT] = "ダッシュ時のみ", \
+    [UI_MENU_HAPTICS_SENSOR_PRIO] = "センサー優先度", \
+    [UI_MENU_HAPTICS_SENSOR_PRIO_DESC] = "センサー優先：ダッシュ・歩行振動を上書き。ゲーム優先：他の振動に譲る。常にゲームの消音を尊重します。", \
+    [UI_MENU_HAPTICS_SENSOR_FIRST] = "センサー優先", \
+    [UI_MENU_HAPTICS_GAME_FIRST] = "ゲーム優先", \
+    [UI_MENU_HAPTICS_RAIN_SPEAKER] = "雨音スピーカー出力", \
+    [UI_MENU_HAPTICS_RAIN_SPEAKER_DESC] = "屋外の雨音を DualSense スピーカーに出力します。"
 
 #define HD_RUMBLE_KO_TEXTS \
     [UI_MENU_GROUP_HD_RUMBLE] = "진동", \
@@ -891,7 +1031,21 @@
     [UI_MENU_HD_OPT_MOTOR_STRENGTH_DESC] = "100% = 게임 원본 출력. 진동이 약하면 높이세요.", \
     [UI_MENU_HD_OPT_XBOX_DETAIL] = "메인 모터 디테일", \
     [UI_MENU_HD_OPT_XBOX_ACCENTS] = "타격 강조", \
-    [UI_MENU_HD_OPT_XBOX_TRIGGER_MIX] = "트리거 진동"
+    [UI_MENU_HD_OPT_XBOX_TRIGGER_MIX] = "트리거 진동", \
+    [UI_MENU_HAPTICS_SENSOR] = "센서 진동", \
+    [UI_MENU_HAPTICS_SENSOR_DESC] = "프루아 패드 센서 신호에 거리에 따라 점진적으로 강해지는 진동 펄스를 활성화합니다.", \
+    [UI_MENU_HAPTICS_WALK] = "걷기 햅틱", \
+    [UI_MENU_HAPTICS_WALK_DESC] = "발걸음 햅틱 제어: 항상, 전력 질주 시만, 또는 끄기.", \
+    [UI_MENU_HAPTICS_CLIMB] = "등반 햅틱", \
+    [UI_MENU_HAPTICS_CLIMB_DESC] = "등반 햅틱 제어: 항상, 점프 등반 시만, 또는 끄기.", \
+    [UI_MENU_HAPTICS_LOCO_ALWAYS] = "항상", \
+    [UI_MENU_HAPTICS_LOCO_SPRINT] = "전력 질주 시만", \
+    [UI_MENU_HAPTICS_SENSOR_PRIO] = "센서 우선순위", \
+    [UI_MENU_HAPTICS_SENSOR_PRIO_DESC] = "센서 우선: 전력 질주/이동 진동 대체. 게임 우선: 다른 햅틱에 양보. 항상 게임 음소거를 준수합니다.", \
+    [UI_MENU_HAPTICS_SENSOR_FIRST] = "센서 우선", \
+    [UI_MENU_HAPTICS_GAME_FIRST] = "게임 우선", \
+    [UI_MENU_HAPTICS_RAIN_SPEAKER] = "빗소리 스피커 출력", \
+    [UI_MENU_HAPTICS_RAIN_SPEAKER_DESC] = "야외 빗소리를 DualSense 스피커로 출력합니다."
 
 #define HD_RUMBLE_VI_TEXTS \
     [UI_MENU_GROUP_HD_RUMBLE] = "Rung", \
@@ -971,4 +1125,18 @@
     [UI_MENU_HD_OPT_MOTOR_STRENGTH_DESC] = "100% = theo tín hiệu gốc từ game. Tăng nếu rung hơi yếu.", \
     [UI_MENU_HD_OPT_XBOX_DETAIL] = "Chi tiết trên mô-tơ chính", \
     [UI_MENU_HD_OPT_XBOX_ACCENTS] = "Nhấn va chạm", \
-    [UI_MENU_HD_OPT_XBOX_TRIGGER_MIX] = "Rung cò"
+    [UI_MENU_HD_OPT_XBOX_TRIGGER_MIX] = "Rung cò", \
+    [UI_MENU_HAPTICS_SENSOR] = "Rung cảm biến", \
+    [UI_MENU_HAPTICS_SENSOR_DESC] = "Bật xung rung tăng dần theo khoảng cách cho tín hiệu cảm biến Purah Pad.", \
+    [UI_MENU_HAPTICS_WALK] = "Rung bước chân", \
+    [UI_MENU_HAPTICS_WALK_DESC] = "Điều chỉnh rung bước chân: Luôn bật, Chỉ khi chạy nhanh, hoặc Tắt.", \
+    [UI_MENU_HAPTICS_CLIMB] = "Rung leo trèo", \
+    [UI_MENU_HAPTICS_CLIMB_DESC] = "Điều chỉnh rung leo trèo: Luôn bật, Chỉ khi nhảy leo, hoặc Tắt.", \
+    [UI_MENU_HAPTICS_LOCO_ALWAYS] = "Luôn bật", \
+    [UI_MENU_HAPTICS_LOCO_SPRINT] = "Chỉ khi chạy nhanh", \
+    [UI_MENU_HAPTICS_SENSOR_PRIO] = "Ưu tiên cảm biến", \
+    [UI_MENU_HAPTICS_SENSOR_PRIO_DESC] = "Cảm biến trước: ghi đè chạy/bước chân. Game trước: nhường rung khác. Luôn tôn trọng tắt tiếng của game.", \
+    [UI_MENU_HAPTICS_SENSOR_FIRST] = "Cảm biến trước", \
+    [UI_MENU_HAPTICS_GAME_FIRST] = "Game trước", \
+    [UI_MENU_HAPTICS_RAIN_SPEAKER] = "Âm mưa qua loa tay cầm", \
+    [UI_MENU_HAPTICS_RAIN_SPEAKER_DESC] = "Phát âm thanh mưa ngoài trời qua loa DualSense."

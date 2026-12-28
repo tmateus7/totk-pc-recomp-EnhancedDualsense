@@ -537,6 +537,11 @@
 # haptics_body = 1
 # haptics_adaptive_triggers = 1
 # haptics_trigger_vibration = 1
+# haptics_walk = sprint
+# haptics_climb = always
+# haptics_sensor = 1
+# haptics_sensor_priority = game_first
+# haptics_rain_speaker = 0
 # haptics_speaker = 1
 # Controller speaker routing (live, requires HD Rumble + Extended Haptics): both (Game + Controller) plays routed
 # effects on both speakers; controller (Controller Only) sends them exclusively to the controller speaker with automatic

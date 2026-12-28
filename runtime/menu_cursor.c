@@ -212,7 +212,7 @@ static int settings(void) {
 
 #define DIALOGUE_GAP_MS 500                  // how long after the box closed a click is still the dialogue's
 static volatile uint64_t dialogue_scr, wheel_scr, strip_scr;
-static volatile uint64_t hud_scr, load_fade_scr, event_fade_scr, pouch_scr, app_bg_scr;
+static volatile uint64_t hud_scr, env_info_scr, load_fade_scr, event_fade_scr, pouch_scr, app_bg_scr, game_over_scr;
 static volatile uint64_t app_pad_scr, app_map_scr, cam_ptr_scr, shortcut_scr, auto_scr;
 static int hud_ever_seen;
 
@@ -272,9 +272,11 @@ static void refresh_screen_cache_100ms(uint64_t now, int log_verbose) {
         char nm[48];
         layout_name(scr, nm, sizeof nm);
         if (!strcmp(nm, "PlayerStatus_00")) __atomic_store_n(&hud_scr, scr, __ATOMIC_RELAXED);
+        else if (!strcmp(nm, "EnvironmentInfo_00")) __atomic_store_n(&env_info_scr, scr, __ATOMIC_RELAXED);
         else if (!strcmp(nm, "LoadingFade_00")) __atomic_store_n(&load_fade_scr, scr, __ATOMIC_RELAXED);
         else if (!strcmp(nm, "EventFade_00")) __atomic_store_n(&event_fade_scr, scr, __ATOMIC_RELAXED);
         else if (!strcmp(nm, "Pouch_00")) __atomic_store_n(&pouch_scr, scr, __ATOMIC_RELAXED);
+        else if (!strcmp(nm, "GameOver_00")) __atomic_store_n(&game_over_scr, scr, __ATOMIC_RELAXED);
         else if (!strcmp(nm, "AppMenuBG_00")) __atomic_store_n(&app_bg_scr, scr, __ATOMIC_RELAXED);
         else if (!strcmp(nm, DIALOGUE_SCREEN)) __atomic_store_n(&dialogue_scr, scr, __ATOMIC_RELAXED);
         else if (!strcmp(nm, "AppMenuOverlay_00")) __atomic_store_n(&app_pad_scr, scr, __ATOMIC_RELAXED);
@@ -397,6 +399,78 @@ static volatile int32_t g_strip;     // a D-pad strip's screen is open (the scro
 static volatile int32_t g_camera;    // the Purah Pad's camera is open (the scroll wheel zooms it)
 static volatile int32_t g_nonplay;   // 1.4.3 cutscene / fade / dialogue / menu / hidden HUD
 static volatile int32_t g_autobuild; // 1.4.3 Autobuild (AutoBuilder_00) open
+static volatile int32_t g_pouch;     // 1.4.3 Pause menu (Pouch_00) open
+static volatile int32_t g_game_over; // 1.4.3 Game Over screen (GameOver_00) open
+static volatile int32_t g_cutscene;  // 1.4.3 Cutscene / loading fade (EventFade_00 / LoadingFade_00) open
+static volatile int32_t g_hud_hazard; // 1.4.3 Live HUD hazard (PaTempMeter_00 / PaHeartGaugeChildPreBreak_00)
+static volatile int32_t g_hud_temp_valid; // 1.4.3 Live PaTempMeter_00 visibility flag
+
+static uint64_t pane_find(uint64_t pane, const char *name, int depth);
+
+static int layout_named_prefix(uint64_t lyt, const char *prefix) {
+    if (!ok_at(lyt, LYT_NAME + 8)) return 0;
+    uint64_t name = rd64(lyt + LYT_NAME);
+    size_t plen = strlen(prefix);
+    if (name < 0x10000 || name >= (1ull << 47) || !mem_guest_readable(name, plen + 1)) return 0;
+    return memcmp((const void *)(uintptr_t)name, prefix, plen) == 0;
+}
+
+static uint64_t parts_subroot(uint64_t prt_pane, const char *lyt_prefix) {
+    if (!prt_pane || !ok_at(prt_pane, 0xb0 + 24)) return 0;
+    uint64_t head = prt_pane + 0x20;
+    if (ok_at(head, 16) && rd64(head) != head) return prt_pane;
+    for (uint64_t off = 0xc0; off <= 0x128; off += 8) {
+        if (!ok_at(prt_pane + off, 8)) break;
+        uint64_t lyt = rd64(prt_pane + off);
+        if (layout_named_prefix(lyt, lyt_prefix) && ok_at(lyt, LYT_ROOT + 8)) {
+            uint64_t r = rd64(lyt + LYT_ROOT);
+            if (ok_at(r, PANE_MTX + 0x20)) return r;
+        }
+    }
+    return prt_pane;
+}
+
+static int read_temp_meter_screen(uint64_t scr, int *out_valid) {
+    if (out_valid) *out_valid = 0;
+    if (!scr || !ok_at(scr, SCR_LAYOUT + 8)) return 0;
+    uint64_t lyt = rd64(scr + SCR_LAYOUT);
+    uint64_t root = ok_at(lyt, LYT_ROOT + 8) ? rd64(lyt + LYT_ROOT) : 0;
+    if (!root || !pane_shown(root)) return 0;
+    uint64_t prt = pane_find(root, "Pa_TempMeter_00", 0);
+    if (!prt || !pane_shown(prt)) return 0;
+    uint64_t sub = parts_subroot(prt, "PaTempMeter_00");
+    if (!sub) return 0;
+    if (out_valid) *out_valid = 1;
+    uint64_t p_fire = pane_find(sub, "N_FireIn_00", 0);
+    if (p_fire && pane_shown(p_fire)) return 2;   /* AUDIO_HAZARD_FIRE */
+    uint64_t p_burn = pane_find(sub, "N_BurnIn_00", 0);
+    if (p_burn && pane_shown(p_burn)) return 2;   /* AUDIO_HAZARD_FIRE */
+    uint64_t p_ice = pane_find(sub, "N_IceIn_00", 0);
+    if (p_ice && pane_shown(p_ice)) return 5;     /* AUDIO_HAZARD_FREEZE */
+    uint64_t p_frz = pane_find(sub, "N_FreezeIn_00", 0);
+    if (p_frz && pane_shown(p_frz)) return 5;     /* AUDIO_HAZARD_FREEZE */
+    uint64_t p_hot = pane_find(sub, "N_HotIn_00", 0);
+    if (p_hot && pane_shown(p_hot)) return 3;     /* AUDIO_HAZARD_HEAT */
+    uint64_t p_cold = pane_find(sub, "N_ColdIn_00", 0);
+    if (p_cold && pane_shown(p_cold)) return 4;   /* AUDIO_HAZARD_COLD */
+    return 0;
+}
+
+static int read_hud_gloom_prebreak(uint64_t scr) {
+    if (!scr || !ok_at(scr, SCR_LAYOUT + 8)) return 0;
+    uint64_t lyt = rd64(scr + SCR_LAYOUT);
+    uint64_t root = ok_at(lyt, LYT_ROOT + 8) ? rd64(lyt + LYT_ROOT) : 0;
+    if (!root || !pane_shown(root)) return 0;
+    uint64_t hg = pane_find(root, "Pa_HeartGauge_00", 0);
+    if (!hg || !pane_shown(hg)) return 0;
+    uint64_t hg_sub = parts_subroot(hg, "PaHeartGauge");
+    uint64_t pb = hg_sub ? pane_find(hg_sub, "Pa_PreBreak_00", 0) : 0;
+    if (!pb || !pane_shown(pb)) return 0;
+    uint64_t pb_sub = parts_subroot(pb, "PaHeartGaugeChildPreBreak");
+    if (!pb_sub) return 0;
+    uint64_t all = pane_find(pb_sub, "N_All_00", 0);
+    return (all && pane_shown(all)) ? 1 : 0;      /* AUDIO_HAZARD_GLOOM */
+}
 
 int menu_cursor_pointer(void) { return __atomic_load_n(&g_pointer, __ATOMIC_RELAXED); }
 int menu_cursor_map(void) { return __atomic_load_n(&g_map, __ATOMIC_RELAXED); }
@@ -406,6 +480,11 @@ int menu_cursor_strip(void) { return __atomic_load_n(&g_strip, __ATOMIC_RELAXED)
 int menu_cursor_camera(void) { return __atomic_load_n(&g_camera, __ATOMIC_RELAXED); }
 int menu_cursor_nonplay(void) { return __atomic_load_n(&g_nonplay, __ATOMIC_RELAXED); }
 int menu_cursor_autobuild(void) { return __atomic_load_n(&g_autobuild, __ATOMIC_RELAXED); }
+int menu_cursor_pouch(void) { return __atomic_load_n(&g_pouch, __ATOMIC_RELAXED); }
+int menu_cursor_game_over(void) { return __atomic_load_n(&g_game_over, __ATOMIC_RELAXED); }
+int menu_cursor_cutscene(void) { return __atomic_load_n(&g_cutscene, __ATOMIC_RELAXED); }
+int menu_cursor_hud_hazard(void) { return __atomic_load_n(&g_hud_hazard, __ATOMIC_RELAXED); }
+int menu_cursor_hud_temp_valid(void) { return __atomic_load_n(&g_hud_temp_valid, __ATOMIC_RELAXED); }
 
 static void update_nonplay_state(uint64_t now) {
     if (!RT_V143) {
@@ -414,11 +493,15 @@ static void update_nonplay_state(uint64_t now) {
     }
     if (frame_step_world_us() < 0) {
         hud_ever_seen = 0;
+        __atomic_store_n(&g_hud_hazard, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_hud_temp_valid, 0, __ATOMIC_RELAXED);
         __atomic_store_n(&g_nonplay, 1, __ATOMIC_RELAXED);
         return;
     }
     uint64_t sm = screen_mgr();
     if (!sm) {
+        __atomic_store_n(&g_hud_hazard, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_hud_temp_valid, 0, __ATOMIC_RELAXED);
         __atomic_store_n(&g_nonplay, 1, __ATOMIC_RELAXED);
         return;
     }
@@ -428,6 +511,7 @@ static void update_nonplay_state(uint64_t now) {
     int load_fade = cached_screen_open(&load_fade_scr, "LoadingFade_00");
     int event_fade = cached_screen_open(&event_fade_scr, "EventFade_00");
     int pouch = cached_screen_open(&pouch_scr, "Pouch_00");
+    int game_over = cached_screen_open(&game_over_scr, "GameOver_00");
     int app_bg = cached_screen_open(&app_bg_scr, "AppMenuBG_00");
     int msg = cached_screen_open(&dialogue_scr, DIALOGUE_SCREEN);
     int shortcut = cached_screen_open(&shortcut_scr, "ShortCut_00");
@@ -447,7 +531,33 @@ static void update_nonplay_state(uint64_t now) {
     }
     int nonplay = load_fade || event_fade || msg || pouch || app_bg || focus_menu ||
                   (hud_ever_seen && !hud_open && !gameplay_overlay);
+    static uint64_t hud_haz_at;
+    if (!hud_haz_at || now - hud_haz_at >= 33) {
+        hud_haz_at = now;
+        int hh = 0, tv = 0;
+        if (!load_fade && !event_fade) {
+            if (hud_open) hh = read_hud_gloom_prebreak(__atomic_load_n(&hud_scr, __ATOMIC_RELAXED));
+            int temp_hh = 0;
+            if (pouch) {
+                int p_tv = 0;
+                int p_hh = read_temp_meter_screen(__atomic_load_n(&pouch_scr, __ATOMIC_RELAXED), &p_tv);
+                if (p_tv) {
+                    temp_hh = p_hh;
+                    tv = 1;
+                }
+            }
+            if (!tv && cached_screen_open(&env_info_scr, "EnvironmentInfo_00")) {
+                temp_hh = read_temp_meter_screen(__atomic_load_n(&env_info_scr, __ATOMIC_RELAXED), &tv);
+            }
+            if (!hh) hh = temp_hh;
+        }
+        __atomic_store_n(&g_hud_hazard, hh, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_hud_temp_valid, tv, __ATOMIC_RELAXED);
+    }
     __atomic_store_n(&g_autobuild, autobuild, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_pouch, pouch, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_game_over, game_over, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_cutscene, load_fade || event_fade, __ATOMIC_RELAXED);
     __atomic_store_n(&g_nonplay, nonplay, __ATOMIC_RELAXED);
 }
 
@@ -713,7 +823,7 @@ static int pane_named(uint64_t pane, const char *name) {
 // The pane called name in the tree under pane, depth first, 0: none
 static uint64_t pane_find(uint64_t pane, const char *name, int depth) {
     if (pane_named(pane, name)) return pane;
-    if (depth >= 6 || !ok_at(pane, PANE_NAME + PANE_NAME_MAX)) return 0;
+    if (depth >= 10 || !ok_at(pane, PANE_NAME + PANE_NAME_MAX)) return 0;
     uint64_t head = pane + PANE_CHILDREN;
     int n = 0;
     for (uint64_t link = rd64(head); link != head && n < 64; link = rd64(link), n++) {

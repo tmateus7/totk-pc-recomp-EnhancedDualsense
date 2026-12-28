@@ -45,6 +45,8 @@ enum {
     AUDIO_VCM_ARROW_FUSE  = 27, // Fire/Ice/Electric/WaterArrow_*, BombArrow_Charge*/Fuse*/Draw*, Arrow_Fuse*, ScraBuild_Arrow*
     AUDIO_VCM_STAMINA_LOW = 28, // Sys_Guts* / Guts_Warning* / UI_Guts* / Stamina_Low*
     AUDIO_VCM_ABILITY_WHEEL = 29, // L Ability Wheel open / cursor tick / confirm / close UI SFX
+    AUDIO_VCM_SENSOR        = 30, // Purah Pad Sensor proximity ping (PuruaPad_PuruaSensorOn_ / Sys_Item_PuruaSensor)
+    AUDIO_VCM_HAZARD_ENV    = 31, // Streamed temperature/gloom env audio (BGM_Temperature*, Env_FieldWind_Cold, Env_Miasma_Area) -> LED telemetry only
 };
 
 enum {

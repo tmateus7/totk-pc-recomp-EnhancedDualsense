@@ -75,6 +75,10 @@ static const uint8_t *take(Reader *in, uint32_t n, const char *what) {
 
 static void voice_reset_rh(ServerVoice *v) {
     v->rh_seen = 0;
+    v->rh_haz = 0;
+    v->rh_haz_spatial = 0;
+    v->rh_haz_flags = 0;
+    v->rh_haz_silent = 0;
     v->rh_vcm = 0;
     v->rh_vcm_fresh = 0;
     v->rh_vcm_mat = 0;
@@ -103,6 +107,10 @@ static void voice_reset(ServerVoice *v) {
     v->rh_dev = 0;
     v->rh_address = 0;
     v->rh_extra = 0;
+    v->rh_haz = 0;
+    v->rh_haz_spatial = 0;
+    v->rh_haz_flags = 0;
+    v->rh_haz_silent = 0;
     v->rh_vcm = 0;
     v->rh_vcm_fresh = 0;
     v->rh_vcm_mat = 0;

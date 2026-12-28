@@ -170,8 +170,111 @@ static int rh_log_atexit_set;
 static int rh_log_reported_any;
 static int rh_log_snd_lines;
 static _Atomic uint64_t g_blood_moon_ns;
+static _Atomic uint64_t g_hazard_ns[7];
+static _Atomic uint32_t g_hazard_live_mask;
+static uint32_t g_haz_prev_live_mask;
+static uint32_t g_haz_prev_oneshot_mask;
+static _Atomic uint64_t g_low_hp_pulse_ns;
 
 uint64_t audio_mixer_blood_moon_ns(void) { return atomic_load_explicit(&g_blood_moon_ns, memory_order_acquire); }
+
+static int audio_hazard_rank(int h) {
+    switch (h) {
+    case AUDIO_HAZARD_GLOOM:  return 6;
+    case AUDIO_HAZARD_FIRE:   return 5;
+    case AUDIO_HAZARD_SHOCK:  return 4;
+    case AUDIO_HAZARD_FREEZE: return 3;
+    case AUDIO_HAZARD_HEAT:   return 2;
+    case AUDIO_HAZARD_COLD:   return 1;
+    default:                  return 0;
+    }
+}
+
+static uint64_t audio_hazard_ttl_ns(int h) {
+    switch (h) {
+    case AUDIO_HAZARD_SHOCK:  return 400000000ull;  /* 400 ms: brief electric zap */
+    case AUDIO_HAZARD_HEAT:   return 550000000ull;  /* 550 ms: trimmed thermal persistence */
+    case AUDIO_HAZARD_COLD:   return 550000000ull;  /* 550 ms: trimmed thermal persistence */
+    case AUDIO_HAZARD_FIRE:   return 650000000ull;  /* 650 ms: trimmed burn/flame persistence */
+    case AUDIO_HAZARD_FREEZE: return 650000000ull;  /* 650 ms: trimmed ice/freeze persistence */
+    case AUDIO_HAZARD_GLOOM:  return 950000000ull;  /* 950 ms: one crimson pulse cycle */
+    default:                  return 0ull;
+    }
+}
+
+/* Clear thermally opposite hazards and any non-live lower/older slots so stale freeze/cold/etc.
+ * never flash after a higher or newer hazard (such as fire) ends. */
+static void audio_hazard_supersede(int h, uint64_t ref_ns, uint32_t live_mask) {
+    if (h == AUDIO_HAZARD_FIRE || h == AUDIO_HAZARD_HEAT) {
+        atomic_store_explicit(&g_hazard_ns[AUDIO_HAZARD_FREEZE], 0, memory_order_release);
+        atomic_store_explicit(&g_hazard_ns[AUDIO_HAZARD_COLD], 0, memory_order_release);
+        if (h == AUDIO_HAZARD_FIRE && !(live_mask & (1u << AUDIO_HAZARD_HEAT))) {
+            atomic_store_explicit(&g_hazard_ns[AUDIO_HAZARD_HEAT], 0, memory_order_release);
+        }
+    } else if (h == AUDIO_HAZARD_FREEZE || h == AUDIO_HAZARD_COLD) {
+        atomic_store_explicit(&g_hazard_ns[AUDIO_HAZARD_FIRE], 0, memory_order_release);
+        atomic_store_explicit(&g_hazard_ns[AUDIO_HAZARD_HEAT], 0, memory_order_release);
+        if (h == AUDIO_HAZARD_FREEZE && !(live_mask & (1u << AUDIO_HAZARD_COLD))) {
+            atomic_store_explicit(&g_hazard_ns[AUDIO_HAZARD_COLD], 0, memory_order_release);
+        }
+    }
+    int rk = audio_hazard_rank(h);
+    for (int other = AUDIO_HAZARD_GLOOM; other <= AUDIO_HAZARD_SHOCK; other++) {
+        if (other == h || (live_mask & (1u << other))) continue;
+        uint64_t ot = atomic_load_explicit(&g_hazard_ns[other], memory_order_acquire);
+        if (ot != 0 && (audio_hazard_rank(other) < rk || ot <= ref_ns)) {
+            atomic_store_explicit(&g_hazard_ns[other], 0, memory_order_release);
+        }
+    }
+}
+
+void audio_mixer_hazard_clear(int hazard) {
+    if (hazard <= AUDIO_HAZARD_NONE || hazard > AUDIO_HAZARD_SHOCK) {
+        for (int h = AUDIO_HAZARD_GLOOM; h <= AUDIO_HAZARD_SHOCK; h++) {
+            atomic_store_explicit(&g_hazard_ns[h], 0, memory_order_release);
+        }
+        atomic_store_explicit(&g_hazard_live_mask, 0, memory_order_release);
+        return;
+    }
+    atomic_store_explicit(&g_hazard_ns[hazard], 0, memory_order_release);
+    atomic_fetch_and_explicit(&g_hazard_live_mask, ~(1u << hazard), memory_order_acq_rel);
+    if (hazard == AUDIO_HAZARD_FIRE) {
+        atomic_store_explicit(&g_hazard_ns[AUDIO_HAZARD_HEAT], 0, memory_order_release);
+    } else if (hazard == AUDIO_HAZARD_FREEZE) {
+        atomic_store_explicit(&g_hazard_ns[AUDIO_HAZARD_COLD], 0, memory_order_release);
+    }
+}
+
+void audio_mixer_hazard_telemetry(uint64_t now_ns, int *out_hazard, uint32_t *out_ttl_ms, uint64_t *out_low_hp_ns) {
+    /* Priority order: Gloom > Fire/Burn > Electric/Shock > Freeze/Ice > Heat > Cold. */
+    static const int prio_order[] = {
+        AUDIO_HAZARD_GLOOM,
+        AUDIO_HAZARD_FIRE,
+        AUDIO_HAZARD_SHOCK,
+        AUDIO_HAZARD_FREEZE,
+        AUDIO_HAZARD_HEAT,
+        AUDIO_HAZARD_COLD,
+    };
+    int haz = AUDIO_HAZARD_NONE;
+    uint32_t rem_ms = 0;
+    for (size_t i = 0; i < sizeof prio_order / sizeof *prio_order; i++) {
+        int h = prio_order[i];
+        uint64_t t = atomic_load_explicit(&g_hazard_ns[h], memory_order_acquire);
+        uint64_t ttl = audio_hazard_ttl_ns(h);
+        if (t != 0 && now_ns >= t && now_ns - t <= ttl) {
+            haz = h;
+            rem_ms = (uint32_t)((ttl - (now_ns - t)) / 1000000ull);
+            audio_hazard_supersede(haz, t, atomic_load_explicit(&g_hazard_live_mask, memory_order_acquire));
+            break;
+        } else if (t != 0 && now_ns > t && now_ns - t > ttl) {
+            atomic_compare_exchange_strong_explicit(&g_hazard_ns[h], &t, 0,
+                                                    memory_order_acq_rel, memory_order_relaxed);
+        }
+    }
+    if (out_hazard) *out_hazard = haz;
+    if (out_ttl_ms) *out_ttl_ms = rem_ms;
+    if (out_low_hp_ns) *out_low_hp_ns = atomic_load_explicit(&g_low_hp_pulse_ns, memory_order_acquire);
+}
 
 static const char *rh_class_name(int cls) {
     switch (cls) {
@@ -389,10 +492,10 @@ typedef struct {
 
     /* Stage 2D: Ultrahand, Horse Riding, Paraglider, Freefall/Dive, Climbing, Purah Pad, Recall, Arrow Fuse */
     uint64_t uh_last_ns, horse_last_ns, horse_mount_ns, horse_spur_ns, glide_pop_ns, climb_last_ns, climb_state_ns, climb_audio_ns, climb_detach_ns, pad_last_ns, wheel_last_ns, wheel_confirm_ns, real_air_ns;
-    uint64_t recall_tick_ns, arrow_fuse_ns, jump_last_ns, dash_last_ns, stamina_low_ns, ascend_last_ns, ascend_ended_ns, sprint_last_ns, uh_glue_last_ns, uh_hum_hold_ns, move_last_ns;
+    uint64_t recall_tick_ns, arrow_fuse_ns, jump_last_ns, dash_last_ns, stamina_low_ns, sensor_last_ns, last_non_sensor_vcm_ns, ascend_last_ns, ascend_ended_ns, sprint_last_ns, uh_glue_last_ns, uh_hum_hold_ns, move_last_ns;
     uint32_t wheel_last_step_seq, wheel_last_confirm_seq;
     int horse_alt, climb_alt, climb_last_side, last_climb_mat, recall_alt, stamina_beat;
-    int prev_gliding, prev_jumping, prev_sprinting, prev_climbing, prev_climb_dash, ascend_active;
+    int prev_gliding, prev_jumping, prev_sprinting, prev_climbing, prev_climb_dash, ascend_active, ascend_launched;
     float uh_hum_env, glide_wind_env, glide_gust_env, glide_pan_bias, glide_phase, ascend_phase;
     float dive_env, fall_phase, recall_base_ema, horse_mount_near, horse_last_score;
     float arrow_fuse_env, arrow_fuse_phase, climb_slip_env, climb_slip_phase;
@@ -454,6 +557,8 @@ static const char *vcm_kind_name(int kind) {
     case AUDIO_VCM_ARROW_FUSE: return "ARROW_FUSE";
     case AUDIO_VCM_STAMINA_LOW: return "STAMINA_LOW";
     case AUDIO_VCM_ABILITY_WHEEL: return "ABILITY_WHEEL";
+    case AUDIO_VCM_SENSOR: return "SENSOR";
+    case AUDIO_VCM_HAZARD_ENV: return "HAZARD_ENV";
     default: return "NONE";
     }
 }
@@ -527,6 +632,9 @@ static void combat_vcm_reset(void) {
     g_combat_vcm.uh_hum_live = 0;
     g_combat_vcm.uh_hum_sub = 0;
     g_combat_vcm.ascend_active = 0;
+    g_combat_vcm.ascend_launched = 0;
+    g_combat_vcm.sensor_last_ns = 0;
+    g_combat_vcm.last_non_sensor_vcm_ns = 0;
     g_combat_vcm.ascend_last_ns = 0;
     g_combat_vcm.ascend_ended_ns = 0;
     g_combat_vcm.sprint_last_ns = 0;
@@ -688,7 +796,21 @@ static void combat_vcm_trigger_2d(int kind, int mat, int sub, float near, float 
     float near_scale = vcm_clampf(0.45f + 0.55f * near, 0.45f, 1.0f);
     float ac_scale = vcm_acoustic_scale(rms, peak, near, is_player_owned);
     if (kind == AUDIO_VCM_UH_GRAB) {
+        /* sub == 6: silent Ultrahand grab/aim/release or Ascend invalid-area/reticle sounds. */
+        if (sub == 6) return;
         if (sub == 0 && s->loco_active && s->loco_kind == AUDIO_VCM_UH_GLUE) return;
+        if (sub == 5 && !s->ascend_launched) return;
+        /* Deduplicate multiple Ascend launch onset voices into one clean launch beat per ascent.
+         * If a previous ascent already emerged/ended >= 1.5s ago without a return/end cue, allow a fresh launch. */
+        if (sub == 3 && s->ascend_launched && s->ascend_ended_ns != 0 && now_ns >= s->ascend_ended_ns &&
+            now_ns - s->ascend_ended_ns >= 1500000000ull) {
+            s->ascend_launched = 0;
+        }
+        if (sub == 3 && (s->ascend_launched ||
+                         (s->ascend_last_ns != 0 && now_ns >= s->ascend_last_ns &&
+                          now_ns - s->ascend_last_ns < 600000000ull))) {
+            return;
+        }
         int ascend_phase_switch = (sub == 3 || sub == 4 || sub == 5) &&
                                   (s->loco_kind != AUDIO_VCM_UH_GRAB || s->loco_sub != sub);
         if (!ascend_phase_switch && s->uh_last_ns != 0 && now_ns >= s->uh_last_ns &&
@@ -698,7 +820,7 @@ static void combat_vcm_trigger_2d(int kind, int mat, int sub, float near, float 
         s->uh_last_ns = now_ns;
         float amp = near_scale * (0.88f + 0.5f * rboost);
         float dur = 0.038f;
-        const char *tag = "uh_grab";
+        const char *tag = "uh_hit";
         s->loco_active = 1; s->loco_kind = kind; s->loco_sub = sub; s->loco_t = 0.0f;
         if (sub == 1) {
             dur = 0.026f;
@@ -709,43 +831,57 @@ static void combat_vcm_trigger_2d(int kind, int mat, int sub, float near, float 
             s->loco_al0 = 0.052f * amp; s->loco_fl0 = 105.0f; s->loco_fl1 = 72.0f; s->loco_tau_l = dur * 0.50f;
             s->loco_ah0 = 0.082f * amp; s->loco_fh0 = 310.0f; s->loco_fh1 = 190.0f; s->loco_tau_h = dur * 0.45f;
         } else if (sub == 2) {
-            dur = 0.056f;
-            tag = "ascend_start";
+            /* Light positive aviso when Ascend reticle locks onto a valid green surface (Toreroof_Green_Start). */
+            dur = 0.034f;
+            tag = "ascend_valid";
+            s->ascend_launched = 0;
             s->ascend_ended_ns = 0;
-            s->loco_al0 = 0.190f * amp; s->loco_fl0 = 76.0f; s->loco_fl1 = 138.0f; s->loco_tau_l = dur * 0.58f;
-            s->loco_ah0 = 0.285f * amp; s->loco_fh0 = 260.0f; s->loco_fh1 = 420.0f; s->loco_tau_h = dur * 0.50f;
+            s->loco_al0 = 0.115f * amp; s->loco_fl0 = 96.0f; s->loco_fl1 = 148.0f; s->loco_tau_l = dur * 0.54f;
+            s->loco_ah0 = 0.210f * amp; s->loco_fh0 = 310.0f; s->loco_fh1 = 440.0f; s->loco_tau_h = dur * 0.46f;
         } else if (sub == 3) {
             dur = 0.068f;
             tag = "ascend_launch";
+            s->ascend_launched = 1;
             s->ascend_ended_ns = 0;
-            s->ascend_active = 1; s->ascend_last_ns = now_ns; s->uh_hum_sub = 1;
+            s->ascend_last_ns = now_ns;
             s->loco_al0 = 0.280f * amp; s->loco_fl0 = 68.0f; s->loco_fl1 = 165.0f; s->loco_tau_l = dur * 0.58f;
             s->loco_ah0 = 0.380f * amp; s->loco_fh0 = 220.0f; s->loco_fh1 = 460.0f; s->loco_tau_h = dur * 0.52f;
         } else if (sub == 4) {
             dur = 0.072f;
             tag = "ascend_emerge";
             s->ascend_active = 0;
+            s->ascend_launched = 1;
             s->ascend_ended_ns = now_ns;
             s->uh_hum_env = 0.0f; s->uh_hum_live = 0; s->uh_hum_sub = 0;
             s->loco_al0 = 0.380f * amp; s->loco_fl0 = 82.0f; s->loco_fl1 = 185.0f; s->loco_tau_l = dur * 0.50f;
             s->loco_ah0 = 0.460f * amp; s->loco_fh0 = 260.0f; s->loco_fh1 = 510.0f; s->loco_tau_h = dur * 0.42f;
         } else if (sub == 5) {
-            dur = 0.044f;
+            dur = 0.048f;
             tag = "ascend_return";
             s->ascend_active = 0;
+            s->ascend_launched = 0;
             s->ascend_ended_ns = now_ns;
             s->uh_hum_env = 0.0f; s->uh_hum_live = 0; s->uh_hum_sub = 0;
             s->loco_al0 = 0.250f * amp; s->loco_fl0 = 195.0f; s->loco_fl1 = 78.0f; s->loco_tau_l = dur * 0.46f;
             s->loco_ah0 = 0.340f * amp; s->loco_fh0 = 480.0f; s->loco_fh1 = 220.0f; s->loco_tau_h = dur * 0.40f;
         } else {
-            s->loco_al0 = 0.085f * amp; s->loco_fl0 = 82.0f; s->loco_fl1 = 125.0f; s->loco_tau_l = dur * 0.58f;
-            s->loco_ah0 = 0.130f * amp; s->loco_fh0 = 285.0f; s->loco_fh1 = 390.0f; s->loco_tau_h = dur * 0.50f;
+            /* Physical held-object impact / Fuse animation start / Recall start pulse. */
+            s->loco_al0 = 0.140f * amp; s->loco_fl0 = 96.0f; s->loco_fl1 = 68.0f; s->loco_tau_l = dur * 0.54f;
+            s->loco_ah0 = 0.200f * amp; s->loco_fh0 = 290.0f; s->loco_fh1 = 195.0f; s->loco_tau_h = dur * 0.46f;
         }
         s->loco_dur = dur;
         s->loco_l = 1.0f; s->loco_r = 1.0f;
         combat_vcm_log_stage2d(tag, kind, AUDIO_MAT_DEFAULT, amp, 1.0f, 1.0f);
     } else if (kind == AUDIO_VCM_UH_GLUE) {
+        /* sub == 3: silent Ultrahand hover/aim glue-preview sounds (UltraHand_Bond_Start/End, Before_Remove). */
+        if (sub == 3) return;
         int is_fuse = (sub == 2);
+        if (is_fuse) {
+            /* Clear any prior bomb/elemental arrow_hold envelope immediately when fusing/switching items. */
+            s->arrow_fuse_env = 0.0f;
+            s->arrow_fuse_live = 0;
+            s->arrow_fuse_sub = 0;
+        }
         uint64_t cd = is_fuse ? 60000000ull : 70000000ull;
         if (s->uh_last_ns != 0 && now_ns >= s->uh_last_ns && now_ns - s->uh_last_ns < cd) return;
         s->uh_last_ns = now_ns;
@@ -905,24 +1041,30 @@ static void combat_vcm_trigger_2d(int kind, int mat, int sub, float near, float 
         combat_vcm_log_stage2d(is_slip ? "climb_slip" : is_ladder ? "ladder_grab" : "climb_grab",
                                kind, mat, amp, lb, rb);
     } else if (kind == AUDIO_VCM_PAD_TOGGLE) {
+        if (menu_cursor_pouch()) return;
         if (s->pad_last_ns != 0 && now_ns >= s->pad_last_ns && now_ns - s->pad_last_ns < 120000000ull) return;
         s->pad_last_ns = now_ns;
         int is_close = (sub == 1);
-        float dur = is_close ? 0.028f : 0.036f;
+        float dur = is_close ? 0.030f : 0.042f;
         s->loco_active = 1; s->loco_kind = kind; s->loco_t = 0.0f; s->loco_dur = dur;
         if (is_close) {
-            s->loco_al0 = 0.075f; s->loco_fl0 = 120.0f; s->loco_fl1 = 78.0f; s->loco_tau_l = dur * 0.48f;
-            s->loco_ah0 = 0.130f; s->loco_fh0 = 340.0f; s->loco_fh1 = 215.0f; s->loco_tau_h = dur * 0.44f;
+            s->loco_al0 = 0.095f; s->loco_fl0 = 120.0f; s->loco_fl1 = 78.0f; s->loco_tau_l = dur * 0.48f;
+            s->loco_ah0 = 0.165f; s->loco_fh0 = 340.0f; s->loco_fh1 = 215.0f; s->loco_tau_h = dur * 0.44f;
         } else {
-            s->loco_al0 = 0.115f; s->loco_fl0 = 95.0f; s->loco_fl1 = 145.0f; s->loco_tau_l = dur * 0.52f;
-            s->loco_ah0 = 0.195f; s->loco_fh0 = 310.0f; s->loco_fh1 = 440.0f; s->loco_tau_h = dur * 0.46f;
+            s->loco_al0 = 0.155f; s->loco_fl0 = 95.0f; s->loco_fl1 = 152.0f; s->loco_tau_l = dur * 0.54f;
+            s->loco_ah0 = 0.255f; s->loco_fh0 = 310.0f; s->loco_fh1 = 460.0f; s->loco_tau_h = dur * 0.48f;
         }
         s->loco_l = 1.0f; s->loco_r = 1.0f;
         combat_vcm_log_stage2d(is_close ? "pad_close" : "pad_open", kind, AUDIO_MAT_DEFAULT,
-                               is_close ? 0.13f : 0.20f, 1.0f, 1.0f);
+                               is_close ? 0.165f : 0.255f, 1.0f, 1.0f);
     } else if (kind == AUDIO_VCM_ARROW_FUSE) {
         if (s->arrow_fuse_ns != 0 && now_ns >= s->arrow_fuse_ns && now_ns - s->arrow_fuse_ns < 65000000ull) return;
         s->arrow_fuse_ns = now_ns;
+        if (sub != s->arrow_fuse_sub) {
+            s->arrow_fuse_env = 0.0f;
+            s->arrow_fuse_live = 0;
+            s->arrow_fuse_sub = sub;
+        }
         float amp = near_scale * (0.85f + 0.75f * rboost);
         float dur = 0.042f;
         float al0 = 0.180f, fl0 = 125.0f, fl1 = 190.0f, ah0 = 0.280f, fh0 = 350.0f, fh1 = 490.0f;
@@ -966,6 +1108,52 @@ static void combat_vcm_trigger_2d(int kind, int mat, int sub, float near, float 
         s->loco_ah0 = climbing_urgent ? 0.195f : 0.160f; s->loco_fh0 = 210.0f; s->loco_fh1 = 155.0f; s->loco_tau_h = dur * 0.46f;
         s->loco_l = 1.0f; s->loco_r = 1.0f;
         combat_vcm_log_stage2d("stamina_low", kind, AUDIO_MAT_DEFAULT, climbing_urgent ? 0.195f : 0.16f, 1.0f, 1.0f);
+    } else if (kind == AUDIO_VCM_SENSOR) {
+        if (!input_haptics_sensor_on()) return;
+        int prio = input_haptics_sensor_priority();
+        /* Always yield to high-priority combat/explosion/ability/native rumble. */
+        if (s->exp_live || s->imp_active || s->surf_live || s->fall_live || s->arrow_fuse_live ||
+            s->climb_slip_live || s->uh_hum_live || s->glide_wind_live ||
+            rh_game_rumble_amp() > 0.02f) {
+            return;
+        }
+        /* Under Game First / Respect Game Mute, yield to any active or recent locomotion/other haptic (incl. sprint). */
+        if (prio != INPUT_SENSOR_PRIO_SENSOR_FIRST) {
+            int recent_non_sensor = (s->last_non_sensor_vcm_ns != 0 && now_ns >= s->last_non_sensor_vcm_ns &&
+                                     now_ns - s->last_non_sensor_vcm_ns < 420000000ull);
+            int recent_sprint = (s->sprint_last_ns != 0 && now_ns >= s->sprint_last_ns &&
+                                 now_ns - s->sprint_last_ns < 420000000ull);
+            if ((s->loco_active && s->loco_kind != AUDIO_VCM_SENSOR) || recent_non_sensor || recent_sprint) {
+                return;
+            }
+        } else {
+            /* Sensor First: may override locomotion (STEP/CLIMB/WATER), but still yields to non-loco active cues. */
+            if (s->loco_active && s->loco_kind != AUDIO_VCM_SENSOR &&
+                s->loco_kind != AUDIO_VCM_STEP_FAST && s->loco_kind != AUDIO_VCM_STEP_SLOW &&
+                s->loco_kind != AUDIO_VCM_STEP_NAKED && s->loco_kind != AUDIO_VCM_CLIMB_GRAB &&
+                s->loco_kind != AUDIO_VCM_WATER && s->loco_kind != AUDIO_VCM_WATER_DEEP) {
+                return;
+            }
+        }
+        if (s->sensor_last_ns != 0 && now_ns >= s->sensor_last_ns && now_ns - s->sensor_last_ns < 220000000ull) return;
+        float dt_ms = (s->sensor_last_ns != 0 && now_ns >= s->sensor_last_ns)
+            ? (float)(now_ns - s->sensor_last_ns) * 1e-6f
+            : 1500.0f;
+        s->sensor_last_ns = now_ns;
+        /* Gradual proximity curve: combine ping cadence (faster = closer) and acoustic loudness,
+         * shaped with pow(prox, 1.45) so initial/far pings are gentle and close pings build smoothly without harshness. */
+        float cadence_prox = vcm_clampf((1500.0f - dt_ms) / 1150.0f, 0.0f, 1.0f);
+        float audio_prox = vcm_clampf((0.65f * rms + 0.35f * peak - 0.015f) * 3.8f, 0.0f, 1.0f);
+        float prox = vcm_clampf(0.18f + 0.52f * cadence_prox + 0.30f * audio_prox, 0.12f, 1.0f);
+        float curve = powf(prox, 1.45f);
+        float dur = 0.036f + 0.022f * curve;
+        float al0 = vcm_clampf(0.055f + 0.175f * curve, 0.055f, 0.230f);
+        float ah0 = vcm_clampf(0.105f + 0.265f * curve, 0.105f, 0.370f);
+        s->loco_active = 1; s->loco_kind = kind; s->loco_sub = sub; s->loco_t = 0.0f; s->loco_dur = dur;
+        s->loco_al0 = al0; s->loco_fl0 = 96.0f + 26.0f * curve; s->loco_fl1 = 132.0f + 42.0f * curve; s->loco_tau_l = dur * 0.54f;
+        s->loco_ah0 = ah0; s->loco_fh0 = 330.0f + 95.0f * curve; s->loco_fh1 = 460.0f + 130.0f * curve; s->loco_tau_h = dur * 0.46f;
+        s->loco_l = 0.90f; s->loco_r = 0.90f;
+        combat_vcm_log_stage2d("sensor_ping", kind, AUDIO_MAT_DEFAULT, ah0, 0.90f, 0.90f);
     } else if (kind == AUDIO_VCM_ABILITY_WHEEL) {
         /* Do not fire haptics merely on pressing/holding L (open) or silent cancel. */
         if (sub == 0 || sub == 3) return;
@@ -1137,7 +1325,14 @@ static void combat_vcm_trigger_loco_ex(int kind, int mat, int sub, float near, f
             (s->water_last_ns != 0 && now_ns >= s->water_last_ns && now_ns - s->water_last_ns < 420000000ull)) {
             return;
         }
-        if (kind == AUDIO_VCM_STEP_SLOW || !sprinting) return;
+        int walk_mode = input_haptics_walk_mode();
+        if (walk_mode == INPUT_HAPTICS_LOCO_OFF) return;
+        if (walk_mode == INPUT_HAPTICS_LOCO_SPRINT && (kind == AUDIO_VCM_STEP_SLOW || !sprinting)) return;
+        if (s->loco_active && s->loco_kind == AUDIO_VCM_SENSOR &&
+            input_haptics_sensor_priority() == INPUT_SENSOR_PRIO_SENSOR_FIRST) {
+            return;
+        }
+        s->last_non_sensor_vcm_ns = now_ns;
         if (mat != AUDIO_MAT_DEFAULT && mat != AUDIO_MAT_WATER) s->last_ground_mat = mat;
         if (s->land_last_ns != 0 && now_ns >= s->land_last_ns && now_ns - s->land_last_ns < 140000000ull) return;
         int fside = sub & 0x07;
@@ -1333,6 +1528,7 @@ static void combat_vcm_trigger(int kind, int mat, int bypass_swing_merge, float 
         return;
     }
 
+    s->last_non_sensor_vcm_ns = now_ns;
     combat_vcm_log_onset(kind, crc, near, rms, l_bal, r_bal, dt_ms);
 }
 
@@ -1350,11 +1546,15 @@ static void combat_vcm_step(int rh_on, float dt, float sr, const float exp_pcm[2
     CombatVcmSynth *s = &g_combat_vcm;
     int rh_sup = input_haptics_suppressed();
     int ascend_running = !ascend_sup &&
-                         (s->ascend_active ||
-                          (s->loco_active && s->loco_kind == AUDIO_VCM_UH_GRAB && s->loco_sub >= 2) ||
-                          (uh_hum_frame_lvl > 0.001f && uh_hum_frame_sub == 1));
+                         (s->loco_active &&
+                          ((s->loco_kind == AUDIO_VCM_UH_GRAB && s->loco_sub >= 2 && s->loco_sub <= 5) ||
+                           (s->loco_kind == AUDIO_VCM_UH_GLUE && s->loco_sub == 2)));
     int wheel_running = input_haptics_ui_allowed() && s->loco_active && s->loco_kind == AUDIO_VCM_ABILITY_WHEEL;
-    if (!rh_on || !input_haptics_body_on() || (ascend_sup && !wheel_running) || (rh_sup && !ascend_running && !wheel_running)) {
+    int pad_running = input_haptics_ui_allowed() && !menu_cursor_pouch() &&
+                      s->loco_active && s->loco_kind == AUDIO_VCM_PAD_TOGGLE;
+    int ui_running = wheel_running || pad_running;
+    if (!rh_on || !input_haptics_body_on() || menu_cursor_pouch() ||
+        (ascend_sup && !ui_running) || (rh_sup && !ascend_running && !ui_running)) {
         combat_vcm_reset();
         return;
     }
@@ -1367,7 +1567,8 @@ static void combat_vcm_step(int rh_on, float dt, float sr, const float exp_pcm[2
                           ((s->loco_kind == AUDIO_VCM_UH_GLUE && s->loco_sub == 2) ||
                            s->loco_kind == AUDIO_VCM_ARROW_FUSE ||
                            s->loco_kind == AUDIO_VCM_ABILITY_WHEEL ||
-                           (s->loco_kind == AUDIO_VCM_UH_GRAB && s->loco_sub >= 2)));
+                           s->loco_kind == AUDIO_VCM_PAD_TOGGLE ||
+                           (s->loco_kind == AUDIO_VCM_UH_GRAB && s->loco_sub >= 2 && s->loco_sub <= 5)));
     if (imp_gate <= 0.001f) {
         s->swing_pending = 0;
         if (!loco_is_bypass) s->loco_active = 0;
@@ -1519,89 +1720,48 @@ static void combat_vcm_step(int rh_on, float dt, float sr, const float exp_pcm[2
         }
     }
 
-    /* Stage 2C/2D: Track rain, water PCM, Ultrahand magnetic hum, Paraglider wind flutter, and Fast Dive wind */
+    /* Stage 2C: Track water PCM and perceptible outdoor raindrop micro-taps (no harsh continuous buzz). */
     s->water_pcm_env += (water_frame_lvl > s->water_pcm_env ? 0.65f : 0.25f) * (water_frame_lvl - s->water_pcm_env);
-    float rain_tgt = vcm_clampf((rain_frame_lvl - 0.003f) * 4.5f, 0.0f, 1.0f);
-    s->rain_env += (rain_tgt > s->rain_env ? 0.12f : 0.18f) * (rain_tgt - s->rain_env);
+    float rain_tgt = vcm_clampf((rain_frame_lvl - 0.002f) * 6.0f, 0.0f, 1.0f);
+    s->rain_env += (rain_tgt > s->rain_env ? 0.16f : 0.18f) * (rain_tgt - s->rain_env);
     s->rain_live = (s->rain_env > 0.015f) ? 1 : 0;
     if (s->rain_live && imp_gate > 0.001f) {
         for (int ch = 0; ch < 2; ch++) {
-            s->rain_drop_a[ch] *= expf(-dt / 0.017f);
+            s->rain_drop_a[ch] *= expf(-dt / 0.022f);
             s->rain_rng = s->rain_rng * 1664525u + 1013904223u;
             uint32_t rbits = s->rain_rng >> 16;
-            float prob = 0.055f + 0.145f * s->rain_env;
+            float prob = 0.065f + 0.165f * s->rain_env;
             if ((float)rbits / 65535.0f < prob) {
                 s->rain_rng = s->rain_rng * 1664525u + 1013904223u;
                 float u_a = (float)(s->rain_rng >> 24) / 255.0f;
                 float u_f = (float)((s->rain_rng >> 16) & 0xFFu) / 255.0f;
-                float pk = (0.035f + 0.075f * s->rain_env) * (0.55f + 0.45f * u_a);
+                float pk = (0.065f + 0.145f * s->rain_env) * (0.55f + 0.45f * u_a);
                 if (pk > s->rain_drop_a[ch]) s->rain_drop_a[ch] = pk;
-                s->rain_drop_f[ch] = 310.0f + 150.0f * u_f;
+                s->rain_drop_f[ch] = 300.0f + 180.0f * u_f;
             }
         }
     } else {
         s->rain_drop_a[0] = s->rain_drop_a[1] = 0.0f;
     }
 
-    uint64_t ascend_now_ns = kern_now_ns();
-    int ascend_locked = (s->ascend_ended_ns != 0 && ascend_now_ns >= s->ascend_ended_ns &&
-                         ascend_now_ns - s->ascend_ended_ns < 250000000ull);
-    if (!ascend_locked && uh_hum_frame_lvl > 0.001f && uh_hum_frame_sub == 1) {
-        s->ascend_active = 1;
-        s->ascend_last_ns = ascend_now_ns;
-    } else if (ascend_locked ||
-               (s->ascend_active && s->ascend_last_ns != 0 && ascend_now_ns >= s->ascend_last_ns &&
-                ascend_now_ns - s->ascend_last_ns >= 180000000ull)) {
-        s->ascend_active = 0;
-    }
-    if (!s->ascend_active && !ascend_locked && uh_hum_frame_lvl > 0.001f && uh_hum_frame_sub == 0) {
-        s->uh_hum_hold_ns = ascend_now_ns;
-    }
-    int uh_hold_alive = !s->ascend_active && !ascend_locked && uh_hum_frame_sub == 0 &&
-                        (player_fuse_aim ||
-                         (s->uh_hum_hold_ns != 0 && ascend_now_ns >= s->uh_hum_hold_ns &&
-                          ascend_now_ns - s->uh_hum_hold_ns < 95000000ull));
-    float uh_tgt = (ascend_locked && uh_hum_frame_sub == 1)
-        ? 0.0f
-        : (uh_hum_frame_sub == 1 ? vcm_clampf(uh_hum_frame_lvl * 9.0f, 0.0f, 1.0f)
-                                 : vcm_clampf(uh_hum_frame_lvl * 4.5f, 0.0f, 1.0f));
-    if (uh_tgt <= 0.001f && uh_hold_alive) {
-        uh_tgt = player_fuse_aim ? 0.24f : fmaxf(s->uh_hum_env * 0.85f, 0.14f);
-    }
-    if (s->ascend_active) {
-        s->uh_hum_sub = 1;
-    } else if (uh_tgt > 0.001f) {
-        s->uh_hum_sub = (uh_hum_frame_lvl > 0.001f) ? uh_hum_frame_sub : 0;
-    }
-    float uh_alpha = (s->uh_hum_sub == 1 || uh_hum_frame_sub == 1)
-        ? (uh_tgt > s->uh_hum_env ? 0.42f : 0.38f)
-        : (uh_tgt > s->uh_hum_env ? 0.38f : 0.09f);
-    s->uh_hum_env += uh_alpha * (uh_tgt - s->uh_hum_env);
-    s->uh_hum_live = (s->uh_hum_env > 0.012f) ? 1 : 0;
-    if (!s->uh_hum_live) {
-        s->uh_hum_sub = 0;
-        s->uh_hum_hold_ns = 0;
-        if (uh_tgt <= 0.001f) s->ascend_active = 0;
-    }
-    if (s->ascend_active && s->uh_hum_live) {
-        s->ascend_phase += dt * (22.0f + 18.0f * s->uh_hum_env);
-    }
-
-    if (!player_gliding) {
-        s->glide_wind_env = 0.0f;
-        s->glide_gust_env = 0.0f;
-        s->glide_pan_bias = 0.0f;
-        s->glide_wind_live = 0;
-    } else {
-        float gw_tgt = fmaxf(0.08f, vcm_clampf(glide_frame_lvl * 7.0f, 0.0f, 0.75f));
-        s->glide_wind_env += (gw_tgt > s->glide_wind_env ? 0.10f : 0.08f) * (gw_tgt - s->glide_wind_env);
-        float gu_tgt = vcm_clampf(glide_gust_lvl, 0.0f, 1.0f);
-        s->glide_gust_env += (gu_tgt > s->glide_gust_env ? 0.22f : 0.12f) * (gu_tgt - s->glide_gust_env);
-        float gp_tgt = vcm_clampf(glide_pan_frame, -0.45f, 0.45f);
-        s->glide_pan_bias += 0.18f * (gp_tgt - s->glide_pan_bias);
-        s->glide_wind_live = (s->glide_wind_env > 0.012f || s->glide_gust_env > 0.012f) ? 1 : 0;
-        if (s->glide_wind_live) s->glide_phase += dt * (18.0f + 14.0f * s->glide_wind_env + 34.0f * s->glide_gust_env);
-    }
+    /* Continuous Ultrahand hold hum, Ascend travel hum, and Paraglider wind buzz disabled for comfort;
+     * crisp discrete activation/snap/launch/emerge/open/stow pulses remain active via loco one-shots. */
+    (void)uh_hum_frame_lvl;
+    (void)uh_hum_frame_sub;
+    (void)player_fuse_aim;
+    (void)player_gliding;
+    (void)glide_frame_lvl;
+    (void)glide_gust_lvl;
+    (void)glide_pan_frame;
+    s->ascend_active = 0;
+    s->uh_hum_env = 0.0f;
+    s->uh_hum_live = 0;
+    s->uh_hum_sub = 0;
+    s->uh_hum_hold_ns = 0;
+    s->glide_wind_env = 0.0f;
+    s->glide_gust_env = 0.0f;
+    s->glide_pan_bias = 0.0f;
+    s->glide_wind_live = 0;
 
     if (!freefall_air) {
         s->dive_env = 0.0f;
@@ -1621,14 +1781,28 @@ static void combat_vcm_step(int rh_on, float dt, float sr, const float exp_pcm[2
         if (s->fall_live) s->fall_phase += dt * (44.0f + 50.0f * s->dive_env);
     }
 
-    if (arrow_fuse_frame_lvl <= 0.001f && !player_bow_aiming) {
+    if (!player_bow_aiming || menu_cursor_strip()) {
         s->arrow_fuse_env = 0.0f;
         s->arrow_fuse_live = 0;
+        s->arrow_fuse_sub = 0;
+    } else if (arrow_fuse_frame_lvl <= 0.002f) {
+        s->arrow_fuse_env *= 0.45f;
+        if (s->arrow_fuse_env <= 0.015f) {
+            s->arrow_fuse_env = 0.0f;
+            s->arrow_fuse_live = 0;
+            s->arrow_fuse_sub = 0;
+        } else {
+            s->arrow_fuse_live = 1;
+            s->arrow_fuse_phase += dt * (28.0f + 22.0f * s->arrow_fuse_env);
+        }
     } else {
         float af_tgt = vcm_clampf(arrow_fuse_frame_lvl * 5.2f, 0.0f, 1.0f);
-        if (af_tgt > 0.001f) s->arrow_fuse_sub = arrow_fuse_frame_sub;
-        s->arrow_fuse_env += (af_tgt > s->arrow_fuse_env ? 0.42f : 0.22f) * (af_tgt - s->arrow_fuse_env);
-        s->arrow_fuse_live = (s->arrow_fuse_env > 0.012f) ? 1 : 0;
+        if (arrow_fuse_frame_sub != s->arrow_fuse_sub) {
+            s->arrow_fuse_env = 0.0f;
+            s->arrow_fuse_sub = arrow_fuse_frame_sub;
+        }
+        s->arrow_fuse_env += (af_tgt > s->arrow_fuse_env ? 0.42f : 0.28f) * (af_tgt - s->arrow_fuse_env);
+        s->arrow_fuse_live = (s->arrow_fuse_env > 0.015f) ? 1 : 0;
         if (s->arrow_fuse_live) s->arrow_fuse_phase += dt * (28.0f + 22.0f * s->arrow_fuse_env);
     }
 
@@ -1650,6 +1824,21 @@ static void combat_vcm_step(int rh_on, float dt, float sr, const float exp_pcm[2
     int have_arrow_fuse = (s->arrow_fuse_live != 0 && !rh_sup);
     int have_climb_slip = (s->climb_slip_live && imp_gate > 0.001f);
     int have_rain = (s->rain_live && imp_gate > 0.001f);
+
+    if (have_exp) {
+        s->arrow_fuse_env = 0.0f;
+        s->arrow_fuse_live = 0;
+        s->arrow_fuse_sub = 0;
+        have_arrow_fuse = 0;
+    }
+
+    /* Stop/pause sensor_ping immediately if any other haptic/VCM or native game rumble is active. */
+    if (have_loco && s->loco_kind == AUDIO_VCM_SENSOR &&
+        (have_exp || have_imp || have_surf || have_uh_hum || have_glide_wind ||
+         have_fall || have_arrow_fuse || have_climb_slip || rh_game_rumble_amp() > 0.02f)) {
+        s->loco_active = 0;
+        have_loco = 0;
+    }
 
     if (!have_exp && !have_imp && !have_loco && !have_surf &&
         !have_uh_hum && !have_glide_wind && !have_fall && !have_arrow_fuse && !have_climb_slip && !have_rain) {
@@ -1692,21 +1881,6 @@ static void combat_vcm_step(int rh_on, float dt, float sr, const float exp_pcm[2
     }
 
     float bed_l = 0.0f, bed_h = 0.0f, bed_fl = 108.0f, bed_fh = 240.0f;
-    if (have_uh_hum && s->uh_hum_sub == 0) {
-        float g = s->uh_hum_env;
-        int glue_or_hit_recent = (have_loco && s->loco_kind == AUDIO_VCM_UH_GLUE) ||
-            (s->uh_glue_last_ns != 0 && ascend_now_ns >= s->uh_glue_last_ns &&
-             ascend_now_ns - s->uh_glue_last_ns < 150000000ull) ||
-            (s->hit_last_ns != 0 && ascend_now_ns >= s->hit_last_ns &&
-             ascend_now_ns - s->hit_last_ns < 150000000ull) ||
-            (s->imp_last_ns[AUDIO_VCM_BREAK] != 0 && ascend_now_ns >= s->imp_last_ns[AUDIO_VCM_BREAK] &&
-             ascend_now_ns - s->imp_last_ns[AUDIO_VCM_BREAK] < 150000000ull);
-        float uh_duck = glue_or_hit_recent ? 0.55f : 1.0f;
-        bed_fl = 108.0f + 42.0f * g;
-        bed_fh = 240.0f + 115.0f * g;
-        bed_l = (0.008f + 0.022f * g) * imp_gate * uh_duck;
-        bed_h = (0.011f + 0.032f * g) * imp_gate * uh_duck;
-    }
 
     float l_al = 0.0f, r_al = 0.0f, l_ah = 0.0f, r_ah = 0.0f;
     float fl = 80.0f, fh = 240.0f;
@@ -1884,20 +2058,24 @@ static void combat_vcm_step(int rh_on, float dt, float sr, const float exp_pcm[2
         fl = wl > 1e-5f ? (sfl * sl + cfl * cl_m + t_fl * t_al) / wl : sfl;
         fh = wh > 1e-5f ? (sfh * sh + cfh * ch_m + t_fh * t_ah) / wh : sfh;
     } else {
-        /* Tier 3 (Stage 2C Rain) */
-        l_al = 0.0f;
-        r_al = 0.0f;
+        /* Tier 3 (Stage 2C Rain): crisp stereophonic drops with subtle low-band body so drops are perceptible outdoors. */
         l_ah = s->rain_drop_a[0] * imp_gate;
         r_ah = s->rain_drop_a[1] * imp_gate;
-        fl = 80.0f;
+        l_al = l_ah * 0.25f;
+        r_al = r_ah * 0.25f;
+        fl = 125.0f;
         fh = 0.5f * (s->rain_drop_f[0] + s->rain_drop_f[1]);
         if (fh < 40.0f) fh = 340.0f;
         combat_vcm_log_stage2c("rain", AUDIO_VCM_RAIN, AUDIO_MAT_WATER, s->rain_env, l_ah, r_ah);
     }
 
+    int rain_only = (!have_exp && !have_imp && !have_surf && !have_loco &&
+                     !have_uh_hum && !have_glide_wind && !have_fall &&
+                     !have_arrow_fuse && !have_climb_slip && have_rain &&
+                     (l_ah > 0.01f || r_ah > 0.01f));
     int vcm_mode = (have_loco && s->loco_kind == AUDIO_VCM_ABILITY_WHEEL)
         ? RH_AUDIO_VCM_REPLACE
-        : (have_exp || loco_is_bypass || have_arrow_fuse ||
+        : (have_exp || loco_is_bypass || have_arrow_fuse || rain_only ||
            (have_imp && have_uh_hum && s->uh_hum_sub == 0))
             ? RH_AUDIO_VCM_BLEND
             : (imp_is_hit ? RH_AUDIO_VCM_REPLACE : RH_AUDIO_VCM_YIELD);
@@ -1907,6 +2085,13 @@ static void combat_vcm_step(int rh_on, float dt, float sr, const float exp_pcm[2
 #else
 void audio_mixer_rh_flush(void) {}
 uint64_t audio_mixer_blood_moon_ns(void) { return 0; }
+void audio_mixer_hazard_telemetry(uint64_t now_ns, int *out_hazard, uint32_t *out_ttl_ms, uint64_t *out_low_hp_ns) {
+    (void)now_ns;
+    if (out_hazard) *out_hazard = AUDIO_HAZARD_NONE;
+    if (out_ttl_ms) *out_ttl_ms = 0;
+    if (out_low_hp_ns) *out_low_hp_ns = 0;
+}
+void audio_mixer_hazard_clear(int hazard) { (void)hazard; }
 int audio_mixer_surf_telemetry(uint64_t now_ns, int *out_mat, int *out_edge, float *out_level) {
     (void)now_ns;
     if (out_mat) *out_mat = AUDIO_MAT_DEFAULT;
@@ -2356,6 +2541,9 @@ void audio_mixer_set_running(AudioRenderer *r, int running) {
     Mixer *m = r->mixer;
     if (!m) return;
     if (!running) {
+#ifdef _WIN32
+        audio_mixer_hazard_clear(AUDIO_HAZARD_NONE);
+#endif
         atomic_store_explicit(&m->flush_until, atomic_load_explicit(&m->wr, memory_order_acquire), memory_order_release);
         atomic_fetch_add_explicit(&m->stop_epoch, 1, memory_order_release);
     }
@@ -2367,6 +2555,9 @@ void audio_mixer_close(AudioRenderer *r) {
     if (!m) return;
 #ifdef _WIN32
     combat_vcm_reset();
+    audio_mixer_hazard_clear(AUDIO_HAZARD_NONE);
+    g_haz_prev_live_mask = 0;
+    g_haz_prev_oneshot_mask = 0;
 #endif
     if (m->worker) {   // the render thread is joined: nothing wakes or starts the worker any more
         atomic_store(&m->worker_quit, 1);
@@ -2928,14 +3119,58 @@ static int voice_rh(AudioRenderer *r, const Mixer *m, ServerVoice *v, int cc, ui
             dev = RH_DEV_BLOOD_MOON;
             atomic_store_explicit(&g_blood_moon_ns, now_ns, memory_order_release);
         }
+        /* Contextual Lightbar hazard & low-HP warning audio telemetry (real RomFS BARS & player cues). */
+        if (!strncmp(name, "Sys_HeartAlert_", 15) ||
+            name_has_ci(name, "LifeWarning") || name_has_ci(name, "Life_Warning") ||
+            name_has_ci(name, "Heart_Pinch") || name_has_ci(name, "Sys_Pinch") ||
+            !strncmp(name, "Sys_Life_Pinch", 14) || !strncmp(name, "Sys_Life_Low", 12)) {
+            atomic_store_explicit(&g_low_hp_pulse_ns, now_ns, memory_order_release);
+        }
     }
     float near = voice_near_gain(r, m, v, cc);
+    uint8_t haz = AUDIO_HAZARD_NONE;
+    if (name[0] && !name_has_ci(name, "Enemy") && !name_has_ci(name, "Boss")) {
+        if (!strncmp(name, "Sys_HeartMax_Down", 17) ||
+            name_has_ci(name, "Miasma_Damage") || name_has_ci(name, "Damage_Miasma") ||
+            name_has_ci(name, "Hit_Player_Miasma") || name_has_ci(name, "MiasmaDamage") ||
+            name_has_ci(name, "Life_Miasma")) {
+            haz = AUDIO_HAZARD_GLOOM;
+        } else if (name_has_ci(name, "Hit_Player_Electric") || name_has_ci(name, "Damage_Electric") ||
+                   name_has_ci(name, "Pl_Electric") || name_has_ci(name, "Pl_Shock") ||
+                   (near >= 0.45f && (!strncmp(name, "SE_Elec_Vigorously", 18) || !strncmp(name, "ElectricShock", 13)))) {
+            haz = AUDIO_HAZARD_SHOCK;
+        } else if (!strncmp(name, "Pl_IceBreaking", 14) ||
+                   name_has_ci(name, "Hit_Player_Ice") || name_has_ci(name, "Damage_Ice") ||
+                   name_has_ci(name, "Pl_Freeze") || name_has_ci(name, "Player_Freeze") ||
+                   (near >= 0.45f && !strncmp(name, "SE_Ice_Vigorously", 17))) {
+            haz = AUDIO_HAZARD_FREEZE;
+        } else if (name_has_ci(name, "Hit_Player_Fire") || name_has_ci(name, "Damage_Fire") ||
+                   name_has_ci(name, "Pl_Burn") || name_has_ci(name, "Player_Burn") ||
+                   name_has_ci(name, "OnFire") ||
+                   (near >= 0.45f && (!strncmp(name, "SE_Fire_Vigorously", 18) || !strncmp(name, "SE_Fire_IGNITION", 16) ||
+                                      !strncmp(name, "Fire_Ignition_M", 15) || !strncmp(name, "SE_BurnedOut", 12)))) {
+            haz = AUDIO_HAZARD_FIRE;
+        } else if (name_has_ci(name, "Damage_Heat") || name_has_ci(name, "Heat_Damage") ||
+                   name_has_ci(name, "Temp_Hot")) {
+            haz = AUDIO_HAZARD_HEAT;
+        } else if (name_has_ci(name, "Damage_Cold") || name_has_ci(name, "Cold_Damage") ||
+                   name_has_ci(name, "Temp_Cold")) {
+            haz = AUDIO_HAZARD_COLD;
+        }
+    }
     int is_bow = name[0] && (strncmp(name, "Bow_", 4) == 0 || strstr(name, "Arrow_") != NULL);
     int is_player_hit = name[0] && strncmp(name, "Hit_Player_", 11) == 0;
     int bow_recent = (is_bow && (raw_rh == RENHDRUM_SND_WEAPON || raw_rh == RENHDRUM_SND_HIT))
                          ? input_player_bow_recent()
                          : 0;
     int rh = rh_pad_gate(raw_rh, is_bow, bow_recent, is_player_hit, near);
+    if (rh == RENHDRUM_SND_ENV && (near < 0.15f || !input_haptics_rain_speaker_on())) {
+        rh = RENHDRUM_SND_NONE;
+    }
+    if (rh == RENHDRUM_SND_UI && name[0] &&
+        (!strncmp(name, "Sys_PauseMenu_", 14) || !strncmp(name, "PauseMenu_", 10) || !strncmp(name, "Pouch_", 6))) {
+        rh = RENHDRUM_SND_NONE;
+    }
     if (rh == RENHDRUM_SND_DEVICE && name[0]) {
         int is_pad_ui = !strncmp(name, "PuruaPad_", 9) || !strncmp(name, "Map_Stamp", 9) || !strncmp(name, "Sys_", 4);
         int is_loop = strstr(name, "_lp") != NULL || strstr(name, "Loop") != NULL || strstr(name, "loop") != NULL;
@@ -2963,8 +3198,23 @@ static int voice_rh(AudioRenderer *r, const Mixer *m, ServerVoice *v, int cc, ui
             vcm_kind = AUDIO_VCM_CLIMB_GRAB;
         }
     }
-    if (vcm_kind == AUDIO_VCM_NONE && !name[0] && raw_rh == RENHDRUM_SND_HIT && !input_player_bow_recent()) {
+    if (vcm_kind == AUDIO_VCM_NONE && !name[0] && raw_rh == RENHDRUM_SND_HIT && !input_player_bow_recent() && near >= 0.50f) {
         vcm_kind = AUDIO_VCM_HIT;
+    }
+    /* Promote discrete Ascend launch-onset voices (classified as UH_HUM by audio_cat) to UH_GRAB launch beats
+     * while keeping continuous mid-travel hums (Move_lp / Inside / Ceiling / Tunnel / *_lp / *Loop*) silent. */
+    if (vcm_kind == AUDIO_VCM_UH_HUM && name[0] && !strncmp(name, "Toreroof_", 9)) {
+        const char *tsuf = name + 9;
+        if (!strstr(tsuf, "_lp") && !name_has_ci(tsuf, "Loop") && !name_has_ci(tsuf, "Inside") &&
+            !name_has_ci(tsuf, "Invalid") &&
+            (name_has_ci(tsuf, "BgStart") || name_has_ci(tsuf, "Dive") ||
+             name_has_ci(tsuf, "Warp") || name_has_ci(tsuf, "Rise") ||
+             name_has_ci(tsuf, "Swim") || name_has_ci(tsuf, "Through") ||
+             name_has_ci(tsuf, "Move_Start") || name_has_ci(tsuf, "Ceiling_In") ||
+             !strncmp(tsuf, "Up_", 3) || !strcmp(tsuf, "Up") ||
+             !strncmp(tsuf, "In_", 3) || !strcmp(tsuf, "In"))) {
+            vcm_kind = AUDIO_VCM_UH_GRAB;
+        }
     }
     int is_discrete_oneshot = (vcm_kind == AUDIO_VCM_CLIMB_GRAB || vcm_kind == AUDIO_VCM_HIT ||
                                vcm_kind == AUDIO_VCM_HIT_LIGHT || vcm_kind == AUDIO_VCM_BREAK ||
@@ -3002,23 +3252,62 @@ static int voice_rh(AudioRenderer *r, const Mixer *m, ServerVoice *v, int cc, ui
     } else if (vcm_kind == AUDIO_VCM_UH_GRAB && name[0]) {
         if (!strncmp(name, "Toreroof_", 9)) {
             const char *tsuf = name + 9;
-            vcm_sub = (strstr(tsuf, "Cancel") || strstr(tsuf, "Return") || strstr(tsuf, "Back") ||
-                       strstr(tsuf, "Abort") || strstr(tsuf, "Off") || strstr(tsuf, "_Ng") ||
-                       !strncmp(tsuf, "Ng_", 3) || strstr(tsuf, "Error") || strstr(tsuf, "Invalid")) ? 5 :
-                      (strstr(tsuf, "Green_End") || strstr(tsuf, "Out") || strstr(tsuf, "Exit") ||
-                       strstr(tsuf, "Goal") || strstr(tsuf, "Appear") || strstr(tsuf, "Finish") ||
-                       strstr(tsuf, "Pop") || strstr(tsuf, "Emerge") || strstr(tsuf, "Top") ||
-                       strstr(tsuf, "End")) ? 4 :
-                      (strstr(tsuf, "Green_Start") || strstr(tsuf, "Jump")) ? 3 : 2;
+            /* Toreroof_Green_End = leaving valid area (invalid/red) -> silent (6);
+             * Toreroof_Green_Start = valid green surface aviso -> light valid cue (2);
+             * Jump/Decide/BgStart/Dive/Warp/Rise/In = entering/launching -> ascend_launch (3);
+             * Out/Exit/Goal/Appear/Pop/Emerge/Top/Wait/Peek/Surface = top emergence -> ascend_emerge (4);
+             * Return/Back/Cancel/Abort/Finish/End/Complete/Climb = return or finish -> ascend_return (5). */
+            if (strstr(tsuf, "Green_End") || strstr(tsuf, "_Ng") || !strncmp(tsuf, "Ng_", 3) ||
+                strstr(tsuf, "Error") || strstr(tsuf, "Invalid") || strstr(tsuf, "Off")) {
+                vcm_sub = 6;
+            } else if (strstr(tsuf, "Green_Start")) {
+                vcm_sub = 2;
+            } else if (strstr(tsuf, "Out") || strstr(tsuf, "Exit") || strstr(tsuf, "Goal") ||
+                       strstr(tsuf, "Appear") || strstr(tsuf, "Pop") || strstr(tsuf, "Emerge") ||
+                       strstr(tsuf, "Top") || strstr(tsuf, "Wait") || strstr(tsuf, "Peek") ||
+                       strstr(tsuf, "Surface") || strstr(tsuf, "Head") || strstr(tsuf, "Look") ||
+                       strstr(tsuf, "Check") || strstr(tsuf, "Stay")) {
+                vcm_sub = 4;
+            } else if (strstr(tsuf, "Jump") || strstr(tsuf, "Decide") || strstr(tsuf, "BgStart") ||
+                       strstr(tsuf, "Dive") || strstr(tsuf, "Warp") || strstr(tsuf, "Rise") ||
+                       strstr(tsuf, "Swim") || strstr(tsuf, "Through") || strstr(tsuf, "Move_Start") ||
+                       strstr(tsuf, "Ceiling_In") || !strncmp(tsuf, "Up_", 3) || !strcmp(tsuf, "Up") ||
+                       !strncmp(tsuf, "In_", 3) || !strcmp(tsuf, "In")) {
+                vcm_sub = 3;
+            } else if (strstr(tsuf, "Return") || strstr(tsuf, "Back") || strstr(tsuf, "Cancel") ||
+                       strstr(tsuf, "Abort") || strstr(tsuf, "Finish") || strstr(tsuf, "End") ||
+                       strstr(tsuf, "Complete") || strstr(tsuf, "Climb") || strstr(tsuf, "Down") ||
+                       strstr(tsuf, "Drop") || strstr(tsuf, "Fall")) {
+                vcm_sub = 5;
+            } else {
+                vcm_sub = 6;
+            }
+        } else if (!strncmp(name, "UltraHand_Hit", 13) ||
+                   !strncmp(name, "ScraBuild_Weapon_Start", 22) ||
+                   !strncmp(name, "ScraBuild_Rope_Start", 20)) {
+            /* Physical held-object impact or non-fast Fuse animation start. */
+            vcm_sub = 0;
+        } else if (!strncmp(name, "UltraHand_", 10) || !strncmp(name, "ScraBuild_", 10)) {
+            /* Keep Ultrahand aim/grab/release/idle and Fuse reticle open/cancel silent. */
+            vcm_sub = 6;
         } else {
             vcm_sub = (strstr(name, "End") || strstr(name, "Off") || strstr(name, "Cancel")) ? 1 : 0;
         }
     } else if (vcm_kind == AUDIO_VCM_UH_HUM && name[0]) {
         vcm_sub = !strncmp(name, "Toreroof_", 9) ? 1 : 0;
     } else if (vcm_kind == AUDIO_VCM_UH_GLUE && name[0]) {
-        vcm_sub = (!strncmp(name, "ScraBuild_", 10) || !strncmp(name, "OneTouchBond", 12) ||
-                   !strncmp(name, "SpecialParts_ScrabuildOn_", 25)) ? 2 :
-                  (strstr(name, "Before_Remove") || strstr(name, "Bond_End")) ? 1 : 0;
+        /* Silence Ultrahand hover/aim glue-preview sounds; keep Fuse (ScraBuild_Cling/Bond/Finish, OneTouchBond)
+         * and Ultrahand attach (UltraHand_Cling, BluePrint_Part_Attach) crisp and synced. */
+        if (!strncmp(name, "UltraHand_Bond_Start", 20) ||
+            !strncmp(name, "UltraHand_Bond_End", 18) ||
+            !strncmp(name, "UltraHand_Before_Remove", 23)) {
+            vcm_sub = 3;
+        } else if (!strncmp(name, "ScraBuild_", 10) || !strncmp(name, "OneTouchBond", 12) ||
+                   !strncmp(name, "SpecialParts_ScrabuildOn_", 25)) {
+            vcm_sub = 2;
+        } else {
+            vcm_sub = 0;
+        }
     } else if (vcm_kind == AUDIO_VCM_ARROW_FUSE && name[0]) {
         vcm_sub = !strncmp(name, "FireArrow_", 10) ? 1
                 : !strncmp(name, "IceArrow_", 9) ? 2
@@ -3113,6 +3402,12 @@ static int voice_rh(AudioRenderer *r, const Mixer *m, ServerVoice *v, int cc, ui
         if (!defer_near_gate &&
             !audio_cat_vcm_gate(vcm_kind, name[0] ? name : NULL, vcm_bow_recent, near))
             vcm_kind = AUDIO_VCM_NONE;
+        /* Exclude distant enemy hits (non-player, non-bow) so faraway enemy skirmishes never rumble. */
+        if (vcm_kind == AUDIO_VCM_HIT && !defer_near_gate && !vcm_bow_recent && name[0] &&
+            (!strncmp(name, "Hit_Enemy_", 10) || !strncmp(name, "EnemyHit_", 9)) &&
+            near < 0.50f) {
+            vcm_kind = AUDIO_VCM_NONE;
+        }
     }
     uint8_t fresh = 0;
     if (vcm_kind == AUDIO_VCM_EXPLOSION) {
@@ -3162,9 +3457,39 @@ static int voice_rh(AudioRenderer *r, const Mixer *m, ServerVoice *v, int cc, ui
                    (unsigned)fresh, same_stream_voice, (unsigned long long)v->played);
         }
     }
+    int haz_code = (vcm_kind == AUDIO_VCM_HAZARD_ENV) ? (vcm_mat & 0x0F) : 0;
+    uint8_t haz_spatial = (vcm_kind == AUDIO_VCM_HAZARD_ENV && (vcm_mat & 0x10) != 0) ? 1 : 0;
+    if (haz_code == 7) {
+        atomic_store_explicit(&g_low_hp_pulse_ns, now_ns, memory_order_release);
+    }
+    if (!haz_spatial && name[0] &&
+        (!strncmp(name, "SE_Fire_Vigorously", 18) || !strncmp(name, "SE_Ice_Vigorously", 17) ||
+         !strncmp(name, "SE_Elec_Vigorously", 18) || !strncmp(name, "Env_Miasma_Area", 15) ||
+         !strncmp(name, "Miasma_Appear", 13) || !strncmp(name, "Miasma_Area_ms", 14) ||
+         !strncmp(name, "SpObj_SnowMachine_CastCold", 26))) {
+        haz_spatial = 1;
+    }
+    if (haz == AUDIO_HAZARD_NONE && haz_code >= AUDIO_HAZARD_GLOOM && haz_code <= AUDIO_HAZARD_SHOCK) {
+        if (!haz_spatial || near >= 0.35f) {
+            haz = (uint8_t)haz_code;
+        }
+    }
+    uint8_t resolved_haz = (haz != AUDIO_HAZARD_NONE) ? haz
+                         : (haz_code >= AUDIO_HAZARD_GLOOM && haz_code <= AUDIO_HAZARD_SHOCK)
+                             ? (uint8_t)haz_code : AUDIO_HAZARD_NONE;
+    uint8_t haz_bgm = (name[0] && !strncmp(name, "BGM_Temperature", 15)) ? 1u : 0u;
+    uint8_t haz_loop = (haz_bgm || haz_spatial ||
+                        (name[0] && (strstr(name, "_lp") != NULL || name_has_ci(name, "Loop") ||
+                                     !strncmp(name, "Env_", 4) || !strncmp(name, "Chemical_", 9) ||
+                                     !strncmp(name, "SE_Ivy_Burning", 14)))) ? 1u : 0u;
+    uint8_t haz_oneshot = (resolved_haz != AUDIO_HAZARD_NONE && !haz_loop) ? 1u : 0u;
     v->rh = (uint8_t)rh;
     v->rh_crc = crc;
     v->rh_dev = dev;
+    if (!same_stream_voice || v->rh_haz != resolved_haz) v->rh_haz_silent = 0;
+    v->rh_haz = resolved_haz;
+    v->rh_haz_spatial = haz_spatial;
+    v->rh_haz_flags = (haz_oneshot ? 1u : 0u) | (haz_bgm ? 2u : 0u);
     v->rh_vcm = (uint8_t)vcm_kind;
     v->rh_vcm_fresh = fresh;
     v->rh_vcm_mat = (uint8_t)vcm_mat;
@@ -3221,6 +3546,7 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
     int rh_suppressed = 0, ascend_sup = 0, ui_haptics_ok = 0, freefall_air = 0;
     int horse_cand_valid = 0, horse_cand_mat = AUDIO_MAT_DEFAULT, horse_cand_sub = 0, horse_cand_owned = 0;
     float horse_cand_score = -1.0f, horse_cand_near = 0.0f, horse_cand_rms = 0.0f, horse_cand_pk = 0.0f;
+    uint32_t haz_live_mask = 0, haz_started_mask = 0, haz_oneshot_mask = 0;
     if (rh_on) {
         ui_haptics_ok = input_haptics_ui_allowed();
         rh_audio_report_tick();
@@ -3281,7 +3607,31 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
 #endif
     for (int i = 0; i < r->param.voice_count; i++) {
         ServerVoice *v = &r->voices[i];
-        if (!v->in.in_use || v->state != SV_STARTED || !v->in.sample_rate || !v->valid[v->index]) continue;
+        if (!v->in.in_use || v->state != SV_STARTED || !v->in.sample_rate || !v->valid[v->index]) {
+#ifdef _WIN32
+            /* Clear stale voice classification/envelope state so reused voice slots never bleed across items. */
+            if (v->rh_seen) {
+                v->rh_seen = 0;
+                v->rh = 0;
+                v->rh_crc = 0;
+                v->rh_dev = 0;
+                v->rh_haz = AUDIO_HAZARD_NONE;
+                v->rh_haz_spatial = 0;
+                v->rh_haz_flags = 0;
+                v->rh_haz_silent = 0;
+                v->rh_vcm = AUDIO_VCM_NONE;
+                v->rh_vcm_fresh = 0;
+                v->rh_vcm_mat = AUDIO_MAT_DEFAULT;
+                v->rh_vcm_sub = 0;
+                v->rh_vcm_near = 0.0f;
+                v->rh_vcm_exp_state = 0;
+                v->rh_vcm_exp_age = 0.0f;
+                v->rh_address = 0;
+                v->rh_extra = 0;
+            }
+#endif
+            continue;
+        }
         int cc = (int)v->in.channel_count; if (cc < 1 || cc > 6) { report_once(m, 2, "voice channel count unsupported", cc); continue; }
         float vvol = by_category ? v->in.volume * category_volume(voice_category(v)) : v->in.volume;
         voice_render(r, v, vs, frames);
@@ -3312,8 +3662,38 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
                 atomic_store_explicit(&g_rh_cannon_charge_ns, rh_now_ns, memory_order_release);
             else if (v->rh_dev == RH_DEV_BLOOD_MOON)
                 atomic_store_explicit(&g_blood_moon_ns, rh_now_ns, memory_order_release);
-            if (v->rh_vcm == AUDIO_VCM_ARROW_FUSE && !rh_suppressed &&
-                (player_bow_aiming || input_player_bow_recent())) {
+            if (v->rh_haz >= AUDIO_HAZARD_GLOOM && v->rh_haz <= AUDIO_HAZARD_SHOCK) {
+                int h = v->rh_haz;
+                int is_oneshot = (v->rh_haz_flags & 1u) != 0;
+                int is_bgm = (v->rh_haz_flags & 2u) != 0;
+                float vol_min = is_bgm ? 0.05f : 0.01f;
+                float near_min = v->rh_haz_spatial ? 0.40f : 0.05f;
+                float rms_min = is_bgm ? 0.00004f : 0.00025f;
+                float haz_near = voice_near_gain(r, m, v, cc);
+                if (v->in.volume > vol_min && haz_near >= near_min) {
+                    double e_h = 0.0;
+                    for (int k = 0; k < frames; k++) {
+                        for (int c = 0; c < cc; c++) e_h += (double)vs[c][k] * (double)vs[c][k];
+                    }
+                    float rms_h = (float)sqrt(e_h / (double)(frames * cc));
+                    if (rms_h > rms_min) {
+                        v->rh_haz_silent = 0;
+                        haz_live_mask |= (1u << h);
+                        haz_started_mask |= (1u << h);
+                        if (is_oneshot) haz_oneshot_mask |= (1u << h);
+                    } else {
+                        if (v->rh_haz_silent < 255) v->rh_haz_silent++;
+                        uint8_t grace = is_bgm ? 70u : 12u; /* ~350ms musical rest for BGM_Temperature*, ~60ms crackle gap for SFX */
+                        if (v->rh_haz_silent <= grace) {
+                            haz_started_mask |= (1u << h);
+                            if (is_oneshot) haz_oneshot_mask |= (1u << h);
+                        }
+                    }
+                } else {
+                    v->rh_haz_silent = 255;
+                }
+            }
+            if (v->rh_vcm == AUDIO_VCM_ARROW_FUSE && !rh_suppressed && !menu_cursor_strip() && player_bow_aiming) {
                 float near = voice_near_gain(r, m, v, cc);
                 if (audio_cat_vcm_gate(AUDIO_VCM_ARROW_FUSE, NULL, player_bow_aiming || input_player_bow_recent(), near)) {
                     double e_tot = 0.0;
@@ -3409,60 +3789,25 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
                     }
                 }
             } else if (v->rh_vcm == AUDIO_VCM_SURF_FAST || v->rh_vcm == AUDIO_VCM_SURF_EDGE ||
-                       v->rh_vcm == AUDIO_VCM_RAIN || v->rh_vcm == AUDIO_VCM_UH_HUM ||
-                       v->rh_vcm == AUDIO_VCM_GLIDE_WIND || v->rh_vcm == AUDIO_VCM_DIVE_WIND ||
+                       v->rh_vcm == AUDIO_VCM_RAIN || v->rh_vcm == AUDIO_VCM_DIVE_WIND ||
                        v->rh_vcm == AUDIO_VCM_RECALL_TICK) {
-                int is_ascend_hum = (v->rh_vcm == AUDIO_VCM_UH_HUM && v->rh_vcm_sub == 1);
-                int skip_cont = (is_ascend_hum ? ascend_sup : rh_suppressed) ||
+                int skip_cont = rh_suppressed ||
                                 ((v->rh_vcm == AUDIO_VCM_SURF_FAST || v->rh_vcm == AUDIO_VCM_SURF_EDGE) && surf_air) ||
-                                (v->rh_vcm == AUDIO_VCM_GLIDE_WIND && !player_gliding && !freefall_air) ||
                                 (v->rh_vcm == AUDIO_VCM_DIVE_WIND && !freefall_air);
                 if (!skip_cont) {
                     float near = voice_near_gain(r, m, v, cc);
-                    if (is_ascend_hum || audio_cat_vcm_gate(v->rh_vcm, NULL, 0, near)) {
-                        double e_tot = 0.0, e_l = 0.0, e_r = 0.0;
-                        float pk_cont = 0.0f;
+                    if (audio_cat_vcm_gate(v->rh_vcm, NULL, 0, near)) {
+                        double e_tot = 0.0;
                         for (int k = 0; k < frames; k++) {
                             for (int c = 0; c < cc; c++) {
                                 float sv = vs[c][k];
                                 e_tot += (double)sv * (double)sv;
-                                float a = fabsf(sv);
-                                if (a > pk_cont) pk_cont = a;
-                            }
-                            if (cc >= 2) {
-                                e_l += (double)vs[0][k] * (double)vs[0][k];
-                                e_r += (double)vs[1][k] * (double)vs[1][k];
                             }
                         }
                         float rms = (float)sqrt(e_tot / (double)(frames * cc));
-                        float lvl = is_ascend_hum
-                            ? (0.65f * rms + 0.35f * pk_cont) * vcm_clampf(fmaxf(near, 0.55f), 0.55f, 1.35f)
-                            : rms * vcm_clampf(near, 0.25f, 1.35f);
+                        float lvl = rms * vcm_clampf(near, 0.25f, 1.35f);
                         if (v->rh_vcm == AUDIO_VCM_RAIN) {
                             if (lvl > rain_frame_lvl) rain_frame_lvl = lvl;
-                        } else if (v->rh_vcm == AUDIO_VCM_UH_HUM) {
-                            if (lvl > uh_hum_frame_lvl) {
-                                uh_hum_frame_lvl = lvl;
-                                uh_hum_frame_sub = v->rh_vcm_sub;
-                            }
-                        } else if (v->rh_vcm == AUDIO_VCM_GLIDE_WIND) {
-                            if (player_gliding) {
-                                if (lvl > glide_frame_lvl) glide_frame_lvl = lvl;
-                                if (v->rh_vcm_sub == 1 && lvl > glide_gust_snd_lvl) glide_gust_snd_lvl = lvl;
-                                if (cc >= 2) {
-                                    float nl = (float)sqrt(e_l / (double)frames) * vcm_clampf(near, 0.25f, 1.35f);
-                                    float nr = (float)sqrt(e_r / (double)frames) * vcm_clampf(near, 0.25f, 1.35f);
-                                    glide_l_lvl += nl;
-                                    glide_r_lvl += nr;
-                                } else {
-                                    float pl = 0.0f, pr = 0.0f;
-                                    voice_pan_gains(r, m, v, cc, &pl, &pr);
-                                    glide_l_lvl += rms * pl;
-                                    glide_r_lvl += rms * pr;
-                                }
-                            } else {
-                                if (lvl > dive_frame_lvl) dive_frame_lvl = lvl;
-                            }
                         } else if (v->rh_vcm == AUDIO_VCM_DIVE_WIND) {
                             if (lvl > dive_frame_lvl) dive_frame_lvl = lvl;
                         } else if (v->rh_vcm == AUDIO_VCM_RECALL_TICK) {
@@ -3482,7 +3827,8 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
                                  v->rh_vcm == AUDIO_VCM_HORSE_STEP || v->rh_vcm == AUDIO_VCM_HORSE_SPUR ||
                                  v->rh_vcm == AUDIO_VCM_GLIDE_POP || v->rh_vcm == AUDIO_VCM_CLIMB_GRAB ||
                                  v->rh_vcm == AUDIO_VCM_PAD_TOGGLE || v->rh_vcm == AUDIO_VCM_ARROW_FUSE ||
-                                 v->rh_vcm == AUDIO_VCM_STAMINA_LOW || v->rh_vcm == AUDIO_VCM_ABILITY_WHEEL);
+                                 v->rh_vcm == AUDIO_VCM_STAMINA_LOW || v->rh_vcm == AUDIO_VCM_ABILITY_WHEEL ||
+                                 v->rh_vcm == AUDIO_VCM_SENSOR);
                 int vcm_is_loco = (v->rh_vcm == AUDIO_VCM_STEP_FAST || v->rh_vcm == AUDIO_VCM_STEP_SLOW ||
                                    v->rh_vcm == AUDIO_VCM_STEP_NAKED || v->rh_vcm == AUDIO_VCM_LAND ||
                                    v->rh_vcm == AUDIO_VCM_WATER || v->rh_vcm == AUDIO_VCM_WATER_DEEP || vcm_is_2d);
@@ -3495,13 +3841,17 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
                                   v->rh_vcm == AUDIO_VCM_STEP_NAKED || v->rh_vcm == AUDIO_VCM_LAND || is_water_loco);
                 int is_fuse_bond = ((v->rh_vcm == AUDIO_VCM_UH_GLUE && v->rh_vcm_sub == 2) ||
                                     v->rh_vcm == AUDIO_VCM_ARROW_FUSE);
-                int is_ascend_grab = (v->rh_vcm == AUDIO_VCM_UH_GRAB && v->rh_vcm_sub >= 2);
+                int is_ascend_grab = (v->rh_vcm == AUDIO_VCM_UH_GRAB && v->rh_vcm_sub >= 2 && v->rh_vcm_sub <= 5);
                 int climb_reroute = on_climb &&
                     (v->rh_vcm == AUDIO_VCM_STEP_FAST || v->rh_vcm == AUDIO_VCM_STEP_SLOW ||
                      v->rh_vcm == AUDIO_VCM_STEP_NAKED || v->rh_vcm == AUDIO_VCM_LAND);
-                int gate_ok = (v->rh_vcm == AUDIO_VCM_ABILITY_WHEEL) ? 0
-                            : is_ascend_grab ? !ascend_sup
-                            : is_fuse_bond ? !rh_suppressed
+                int is_pad_toggle = (v->rh_vcm == AUDIO_VCM_PAD_TOGGLE);
+                int is_sensor = (v->rh_vcm == AUDIO_VCM_SENSOR);
+                /* Unconditionally respect game audio/haptics mute for sensor pings (100%). */
+                int gate_ok = (v->rh_vcm == AUDIO_VCM_ABILITY_WHEEL || v->rh_vcm == AUDIO_VCM_HAZARD_ENV) ? 0
+                            : is_pad_toggle ? (input_haptics_ui_allowed() && !menu_cursor_pouch())
+                            : is_sensor ? (input_haptics_sensor_on() && !rh_suppressed && input_audio_vcm_gain() > 0.001f)
+                            : (is_ascend_grab || is_fuse_bond) ? !ascend_sup
                             : (vcm_is_swing || vcm_is_loco) ? (input_audio_vcm_gain() > 0.001f) : !rh_suppressed;
                 if (is_water_loco && !is_water_splash && player_swimming) gate_ok = 0;
                 if (is_2c_foot && surf_air && !climb_reroute && v->rh_vcm != AUDIO_VCM_LAND && !is_water_splash) gate_ok = 0;
@@ -3511,8 +3861,16 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
                     gate_ok = 0;
                 if (v->rh_vcm == AUDIO_VCM_HORSE_STEP && player_riding && !(v->rh_vcm_sub & 0x40))
                     gate_ok = 0;
-                if (v->rh_vcm == AUDIO_VCM_CLIMB_GRAB &&
-                    (!on_climb || (((v->rh_vcm_sub & 0x30) == 0x30) && !player_climbing))) {
+                int climb_mode = input_haptics_climb_mode();
+                int climb_allowed = (climb_mode == INPUT_HAPTICS_LOCO_ALWAYS) ||
+                                    (climb_mode == INPUT_HAPTICS_LOCO_SPRINT && player_sprinting);
+                if (v->rh_vcm == AUDIO_VCM_CLIMB_GRAB) {
+                    if (!climb_allowed || !on_climb ||
+                        (((v->rh_vcm_sub & 0x30) == 0x30) && !player_climbing)) {
+                        gate_ok = 0;
+                    }
+                }
+                if (climb_reroute && !climb_allowed) {
                     gate_ok = 0;
                 }
                 if (v->rh_vcm == AUDIO_VCM_LAND && !climb_reroute && (player_climbing || player_ladder)) {
@@ -3525,9 +3883,13 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
                 if (v->rh_vcm == AUDIO_VCM_ARROW_FUSE && !(player_bow_aiming || input_player_bow_recent())) {
                     gate_ok = 0;
                 }
+                int walk_mode = input_haptics_walk_mode();
                 if (gate_ok && !is_water_loco && !climb_reroute &&
-                    (v->rh_vcm == AUDIO_VCM_STEP_SLOW ||
-                     (!player_sprinting && (v->rh_vcm == AUDIO_VCM_STEP_FAST || v->rh_vcm == AUDIO_VCM_STEP_NAKED)))) {
+                    (v->rh_vcm == AUDIO_VCM_STEP_FAST || v->rh_vcm == AUDIO_VCM_STEP_SLOW ||
+                     v->rh_vcm == AUDIO_VCM_STEP_NAKED) &&
+                    (walk_mode == INPUT_HAPTICS_LOCO_OFF ||
+                     (walk_mode == INPUT_HAPTICS_LOCO_SPRINT &&
+                      (v->rh_vcm == AUDIO_VCM_STEP_SLOW || !player_sprinting)))) {
                     gate_ok = 0;
                     /* TEMP_RH_VCM_DBG: remove before final build/commit */
                     static uint64_t dbg_jog_ns;
@@ -3606,7 +3968,7 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
                                         v->rh_vcm == AUDIO_VCM_HORSE_SPUR || v->rh_vcm == AUDIO_VCM_GLIDE_POP ||
                                         v->rh_vcm == AUDIO_VCM_CLIMB_GRAB || v->rh_vcm == AUDIO_VCM_PAD_TOGGLE ||
                                         v->rh_vcm == AUDIO_VCM_ARROW_FUSE || v->rh_vcm == AUDIO_VCM_STAMINA_LOW ||
-                                        v->rh_vcm == AUDIO_VCM_ABILITY_WHEEL ||
+                                        v->rh_vcm == AUDIO_VCM_ABILITY_WHEEL || v->rh_vcm == AUDIO_VCM_SENSOR ||
                                         climb_reroute);
                     if (is_bush_sprint && !sprint_or_dash_ctx) {
                         v->rh_vcm_fresh = 0;
@@ -3752,7 +4114,10 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
                     if (lvl > water_frame_lvl) water_frame_lvl = lvl;
                 }
             }
-            if (v->rh_vcm == AUDIO_VCM_CLIMB_GRAB && ((v->rh_vcm_sub & 0x30) == 0x30) &&
+            int slip_climb_mode = input_haptics_climb_mode();
+            int slip_climb_ok = (slip_climb_mode == INPUT_HAPTICS_LOCO_ALWAYS) ||
+                                (slip_climb_mode == INPUT_HAPTICS_LOCO_SPRINT && player_sprinting);
+            if (slip_climb_ok && v->rh_vcm == AUDIO_VCM_CLIMB_GRAB && ((v->rh_vcm_sub & 0x30) == 0x30) &&
                 player_climbing && !rh_suppressed && !surf_active) {
                 float near = voice_near_gain(r, m, v, cc);
                 if (audio_cat_vcm_gate(AUDIO_VCM_CLIMB_GRAB, NULL, 0, near)) {
@@ -3855,6 +4220,36 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
     }
 #ifdef _WIN32
     if (rh_on) {
+        for (int h = AUDIO_HAZARD_GLOOM; h <= AUDIO_HAZARD_SHOCK; h++) {
+            uint32_t bit = 1u << h;
+            if (haz_live_mask & bit) {
+                atomic_store_explicit(&g_hazard_ns[h], rh_now_ns, memory_order_release);
+                audio_hazard_supersede(h, rh_now_ns, haz_live_mask);
+            } else if (!(haz_started_mask & bit)) {
+                uint64_t cur_t = atomic_load_explicit(&g_hazard_ns[h], memory_order_acquire);
+                if (cur_t != 0) {
+                    if (!(g_haz_prev_oneshot_mask & bit)) {
+                        /* Looping / spatial / BGM hazard voice stopped, reset, left range, or fell silent: clear immediately. */
+                        atomic_store_explicit(&g_hazard_ns[h], 0, memory_order_release);
+                    } else {
+                        /* Discrete player-hit oneshot voice ended: cap remaining hold to <= 160 ms (brief shock/hit flash). */
+                        uint64_t ttl = audio_hazard_ttl_ns(h);
+                        uint64_t max_rem = (h == AUDIO_HAZARD_SHOCK) ? 140000000ull : 160000000ull;
+                        if (ttl > max_rem && rh_now_ns > ttl - max_rem) {
+                            uint64_t cap_t = rh_now_ns - (ttl - max_rem);
+                            if (cur_t > cap_t) {
+                                atomic_store_explicit(&g_hazard_ns[h], cap_t, memory_order_release);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        atomic_store_explicit(&g_hazard_live_mask, haz_live_mask, memory_order_release);
+        g_haz_prev_live_mask = haz_live_mask;
+        g_haz_prev_oneshot_mask = (g_haz_prev_oneshot_mask & haz_started_mask) | haz_oneshot_mask;
+    }
+    if (rh_on) {
         uint32_t step_seq = input_ability_wheel_step_seq();
         uint32_t conf_seq = input_ability_wheel_confirm_seq();
         if (ui_haptics_ok) {
@@ -3938,7 +4333,10 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
                 combat_vcm_trigger_loco(AUDIO_VCM_GLIDE_POP, AUDIO_MAT_SOFT, 2, 0.85f, 0.03f, 0, rh_now_ns);
             }
         }
-        if (on_climb && !g_combat_vcm.prev_climbing) {
+        int fb_climb_mode = input_haptics_climb_mode();
+        int fb_climb_ok = (fb_climb_mode == INPUT_HAPTICS_LOCO_ALWAYS) ||
+                          (fb_climb_mode == INPUT_HAPTICS_LOCO_SPRINT && player_sprinting);
+        if (fb_climb_ok && on_climb && !g_combat_vcm.prev_climbing) {
             if (g_combat_vcm.climb_last_ns == 0 || rh_now_ns < g_combat_vcm.climb_last_ns ||
                 rh_now_ns - g_combat_vcm.climb_last_ns >= 90000000ull) {
                 int fb_mat = g_combat_vcm.last_climb_mat ? g_combat_vcm.last_climb_mat
@@ -3947,13 +4345,13 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
                                         0.90f, 0.04f, 0, rh_now_ns);
             }
         }
-        if (player_climb_dash && !g_combat_vcm.prev_climb_dash && on_climb) {
+        if (fb_climb_ok && player_climb_dash && !g_combat_vcm.prev_climb_dash && on_climb) {
             int fb_mat = g_combat_vcm.last_climb_mat ? g_combat_vcm.last_climb_mat
                        : (g_combat_vcm.last_ground_mat ? g_combat_vcm.last_ground_mat : AUDIO_MAT_MED);
             combat_vcm_trigger_loco(AUDIO_VCM_CLIMB_GRAB, fb_mat, 0x08 | (player_ladder ? 0x40 : 0),
                                     0.90f, 0.04f, 0, rh_now_ns);
         }
-        if (g_combat_vcm.prev_climbing && !player_climbing && !player_ladder &&
+        if (fb_climb_ok && g_combat_vcm.prev_climbing && !player_climbing && !player_ladder &&
             surf_air && !player_gliding && !player_landing) {
             int fb_mat = g_combat_vcm.last_climb_mat ? g_combat_vcm.last_climb_mat
                        : (g_combat_vcm.last_ground_mat ? g_combat_vcm.last_ground_mat : AUDIO_MAT_MED);

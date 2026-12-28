@@ -29,6 +29,8 @@ void rh_set_enabled(int on);
 void rh_set_switch_gen(int gen);
 const char *rh_status_line(void);
 int rh_ds_render_frames(float *out, int frames);
+/* DualSense Lightbar RGB control (works over USB and Bluetooth; active=0 restores neutral/off). */
+int rh_set_led(uint8_t r, uint8_t g, uint8_t b, int active);
 
 /* Synthesized effects (renhdrum_fx_*, core 0.8.0+). Off by default: rh_vibration then pushes the game's rumble
    straight to the controller as before. On (and the core has the fx functions): the game's rumble is mixed with

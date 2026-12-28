@@ -354,6 +354,7 @@ static struct {
     uint32_t (*get_joy_id)(void *);
     bool (*is_joy_virtual)(uint32_t);
     int (*send_effect)(void *, const void *, int);
+    int (*set_pad_led)(void *, uint8_t, uint8_t, uint8_t);
     void (*close_pad)(void *);
     int (*rumble_pad)(void *, uint16_t, uint16_t, uint32_t);
     void (*free_mem)(void *);
@@ -429,6 +430,7 @@ static void init_sdl(void) {
         rh_load_proc(&sdl.get_joy_id, m, "SDL_GetJoystickID");
         rh_load_proc(&sdl.is_joy_virtual, m, "SDL_IsJoystickVirtual");
         rh_load_proc(&sdl.send_effect, m, "SDL_SendJoystickEffect");
+        rh_load_proc(&sdl.set_pad_led, m, "SDL_SetGamepadLED");
         rh_load_proc(&sdl.close_pad, m, "SDL_CloseGamepad");
         rh_load_proc(&sdl.rumble_pad, m, "SDL_RumbleGamepad");
         rh_load_proc(&sdl.free_mem, m, "SDL_free");
@@ -471,6 +473,7 @@ static void init_sdl(void) {
         rh_load_proc(&sdl.get_joy, m, "SDL_GameControllerGetJoystick");
         rh_load_proc(&sdl.send_effect, m, "SDL_JoystickSendEffect");
         if (!sdl.send_effect) rh_load_proc(&sdl.send_effect, m, "SDL_GameControllerSendEffect");
+        rh_load_proc(&sdl.set_pad_led, m, "SDL_GameControllerSetLED");
         rh_load_proc(&sdl.close_pad, m, "SDL_GameControllerClose");
         rh_load_proc(&sdl.rumble_pad, m, "SDL_GameControllerRumble");
         rh_load_proc(&sdl.get_power, m, "SDL_JoystickCurrentPowerLevel");
@@ -909,6 +912,10 @@ typedef struct RhDsSlot {
     uint8_t bt_effect[2][11];
     int bt_effect_set[2];
     int bt_trigger_dirty;
+    uint8_t led_rgb[3];
+    int led_set;
+    int bt_led_dirty;
+    int led_release_dirty;
     int64_t at[2];
     int muted[2];
 } RhDsSlot;
@@ -1524,18 +1531,49 @@ static void rh_ds_try_open_audio(int slot_idx) {
 }
 
 /* ---- DualSense Bluetooth sender & restart ---- */
+static uint32_t rh_ds5_bt_crc32(const uint8_t *data, size_t len) {
+    uint32_t crc = 0xFFFFFFFFu;
+    uint8_t hdr = 0xA2u;
+    crc ^= (uint32_t)hdr;
+    for (int bit = 0; bit < 8; bit++) {
+        crc = (crc >> 1) ^ (0xEDB88320u & (uint32_t)(-(int32_t)(crc & 1u)));
+    }
+    for (size_t i = 0; i < len; i++) {
+        crc ^= (uint32_t)data[i];
+        for (int bit = 0; bit < 8; bit++) {
+            crc = (crc >> 1) ^ (0xEDB88320u & (uint32_t)(-(int32_t)(crc & 1u)));
+        }
+    }
+    return ~crc;
+}
+
 static int rh_ds_build_bt_trigger_state(RhDsSlot *slot, uint8_t out47[RENHDRUM_DS5_EFFECTS_SIZE]) {
-    if (!slot->bt_effect_set[0] && !slot->bt_effect_set[1]) return 0;
-    if (!rh.hd_trigger_block) return 0;
+    if (!slot->bt_effect_set[0] && !slot->bt_effect_set[1] &&
+        !slot->led_set && !slot->led_release_dirty) return 0;
     memset(out47, 0, RENHDRUM_DS5_EFFECTS_SIZE);
     int any = 0;
-    for (int s = 0; s < 2; s++) {
-        if (!slot->bt_effect_set[s]) continue;
-        uint8_t one[RENHDRUM_DS5_EFFECTS_SIZE];
-        if (rh.hd_trigger_block(s, slot->bt_effect[s], one) == RENHDRUM_OK) {
-            for (size_t k = 0; k < RENHDRUM_DS5_EFFECTS_SIZE; k++) out47[k] |= one[k];
-            any = 1;
+    if (rh.hd_trigger_block) {
+        for (int s = 0; s < 2; s++) {
+            if (!slot->bt_effect_set[s]) continue;
+            uint8_t one[RENHDRUM_DS5_EFFECTS_SIZE];
+            if (rh.hd_trigger_block(s, slot->bt_effect[s], one) == RENHDRUM_OK) {
+                for (size_t k = 0; k < RENHDRUM_DS5_EFFECTS_SIZE; k++) out47[k] |= one[k];
+                any = 1;
+            }
         }
+    }
+    if (slot->led_set) {
+        out47[1] |= 0x04;
+        out47[44] = slot->led_rgb[0];
+        out47[45] = slot->led_rgb[1];
+        out47[46] = slot->led_rgb[2];
+        any = 1;
+    } else if (slot->led_release_dirty) {
+        out47[1] |= 0x04;
+        out47[44] = 0;
+        out47[45] = 0;
+        out47[46] = 0;
+        any = 1;
     }
     return any;
 }
@@ -1565,13 +1603,38 @@ static DWORD WINAPI rh_ds_bt_worker(void *arg) {
         uint8_t state47[RENHDRUM_DS5_EFFECTS_SIZE];
         int have_state = 0;
         int trig_dirty = 0;
+        int led_dirty = 0;
         if (dsp) {
             if (combined) {
                 have_state = rh_ds_build_bt_trigger_state(slot, state47);
                 trig_dirty = slot->bt_trigger_dirty;
+                led_dirty = slot->bt_led_dirty;
+                int led_set = slot->led_set;
+                int led_rel = slot->led_release_dirty;
+                uint8_t led_rgb[3] = {slot->led_rgb[0], slot->led_rgb[1], slot->led_rgb[2]};
                 r = rh.ds_build_bt36_report(dsp, have_state ? state47 : NULL, 0, report36);
-                if (r == 1) slot->bt_trigger_dirty = 0;
-                else if (r == 0 && trig_dirty && have_state) slot->bt_trigger_dirty = 0;
+                if (r >= 1) {
+                    slot->bt_trigger_dirty = 0;
+                    /* RenHDrum's build36_with_speaker copies trigger bytes from state47 into
+                     * sub-packet 0x10 (offset 13) without lightbar bits; patch RGB + Sony BT CRC32 here. */
+                    if (led_set || led_rel) {
+                        report36[13 + 1] |= 0x04;
+                        report36[13 + 44] = led_set ? led_rgb[0] : 0;
+                        report36[13 + 45] = led_set ? led_rgb[1] : 0;
+                        report36[13 + 46] = led_set ? led_rgb[2] : 0;
+                        uint32_t crc = rh_ds5_bt_crc32(report36, RENHDRUM_DS5_BT36_REPORT_SIZE - 4);
+                        report36[RENHDRUM_DS5_BT36_REPORT_SIZE - 4] = (uint8_t)(crc & 0xFFu);
+                        report36[RENHDRUM_DS5_BT36_REPORT_SIZE - 3] = (uint8_t)((crc >> 8) & 0xFFu);
+                        report36[RENHDRUM_DS5_BT36_REPORT_SIZE - 2] = (uint8_t)((crc >> 16) & 0xFFu);
+                        report36[RENHDRUM_DS5_BT36_REPORT_SIZE - 1] = (uint8_t)((crc >> 24) & 0xFFu);
+                    }
+                    slot->bt_led_dirty = 0;
+                    slot->led_release_dirty = 0;
+                } else if (r == 0 && (trig_dirty || led_dirty) && have_state) {
+                    slot->bt_trigger_dirty = 0;
+                    slot->bt_led_dirty = 0;
+                    slot->led_release_dirty = 0;
+                }
             } else if (rh.ds_build_bt_report) {
                 r = rh.ds_build_bt_report(dsp, RENHDRUM_DS5_BT_BUFFER_LENGTH_DEFAULT, report142);
             }
@@ -1583,10 +1646,10 @@ static DWORD WINAPI rh_ds_bt_worker(void *arg) {
         }
 
         int64_t now = hos_now_ns();
-        if (r == 1) last_signal = now;
+        if (r >= 1) last_signal = now;
 
         int send_now = combined
-            ? (r == 1)
+            ? (r >= 1)
             : (r >= 0 && last_signal != 0 && (now - last_signal < 2000000000LL));
         if (send_now) {
             int w = -1;
@@ -1601,7 +1664,7 @@ static DWORD WINAPI rh_ds_bt_worker(void *arg) {
                 sent++;
                 fails_in_row = 0;
             }
-        } else if (combined && r == 0 && trig_dirty && have_state && sdl.send_effect) {
+        } else if (combined && r == 0 && (trig_dirty || led_dirty) && have_state && sdl.send_effect) {
             void *joy = NULL;
             AcquireSRWLockShared(&slot->lock);
             if (slot->active) joy = slot->joy;
@@ -2012,6 +2075,10 @@ static int rh_ds_detach_slot(int slot_idx, int untrack_pad) {
     slot->dsp = NULL;
     memset(slot->bt_effect_set, 0, sizeof(slot->bt_effect_set));
     slot->bt_trigger_dirty = 0;
+    slot->led_set = 0;
+    slot->bt_led_dirty = 0;
+    slot->led_release_dirty = 0;
+    memset(slot->led_rgb, 0, sizeof(slot->led_rgb));
     ReleaseSRWLockExclusive(&slot->dsp_lock);
 
     /* Destroy audio stream under slot->lock (AudioCallback only takes dsp_lock, which sees dsp == NULL) */
@@ -3718,6 +3785,10 @@ void rh_attach(void *pad) {
             slot->muted[0] = slot->muted[1] = 0;
             memset(slot->bt_effect_set, 0, sizeof(slot->bt_effect_set));
             slot->bt_trigger_dirty = 0;
+            slot->led_set = 0;
+            slot->bt_led_dirty = 0;
+            slot->led_release_dirty = 0;
+            memset(slot->led_rgb, 0, sizeof(slot->led_rgb));
             InterlockedExchange(&slot->bt_warned, 0);
             ReleaseSRWLockExclusive(&slot->lock);
 
@@ -3795,6 +3866,10 @@ void rh_attach(void *pad) {
         slot->tri_last[1][0] = 0x05;
         slot->at[0] = slot->at[1] = 0;
         slot->muted[0] = slot->muted[1] = 0;
+        slot->led_set = 0;
+        slot->bt_led_dirty = 0;
+        slot->led_release_dirty = 0;
+        memset(slot->led_rgb, 0, sizeof(slot->led_rgb));
         ReleaseSRWLockExclusive(&slot->lock);
 
         rh_ensure_worker();
@@ -4043,6 +4118,54 @@ void rh_set_game_sounds_enabled(int on) {
         /* TEMP_RH_VCM_DBG: remove before final build/commit */
         hos_log("[rh vcm dbg] speaker sync dualsense_game_sounds=%d", (int)want);
     }
+}
+
+int rh_set_led(uint8_t r, uint8_t g, uint8_t b, int active) {
+    int applied = 0;
+    uint8_t er = active ? r : 0;
+    uint8_t eg = active ? g : 0;
+    uint8_t eb = active ? b : 0;
+    for (int i = 0; i < RH_MAX_PADS; i++) {
+        RhDsSlot *slot = &rh_ds_slots[i];
+        void *pad = NULL;
+        void *joy = NULL;
+        int is_bt = 0;
+        AcquireSRWLockShared(&slot->lock);
+        if (slot->active) {
+            pad = slot->pad;
+            joy = slot->joy;
+            is_bt = slot->is_bt;
+        }
+        ReleaseSRWLockShared(&slot->lock);
+        if (!pad && !joy) continue;
+
+        AcquireSRWLockExclusive(&slot->dsp_lock);
+        if (!active && slot->led_set) slot->led_release_dirty = 1;
+        else if (active) slot->led_release_dirty = 0;
+        slot->led_rgb[0] = er;
+        slot->led_rgb[1] = eg;
+        slot->led_rgb[2] = eb;
+        slot->led_set = active ? 1 : 0;
+        slot->bt_led_dirty = 1;
+        if (is_bt) slot->bt_trigger_dirty = 1;
+        ReleaseSRWLockExclusive(&slot->dsp_lock);
+
+        int sdl_set = (pad && sdl.set_pad_led && sdl_ok(sdl.set_pad_led(pad, er, eg, eb)));
+        if (sdl_set) {
+            applied = 1;
+        } else if (!is_bt) {
+            uint8_t blk[RENHDRUM_DS5_EFFECTS_SIZE];
+            memset(blk, 0, sizeof(blk));
+            blk[1] = 0x04;
+            blk[44] = er;
+            blk[45] = eg;
+            blk[46] = eb;
+            if (rh_ds_send_usb_effects(slot, joy, blk)) applied = 1;
+        } else {
+            applied = 1;
+        }
+    }
+    return applied;
 }
 
 const char *rh_status_line(void) {

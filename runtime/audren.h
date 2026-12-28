@@ -152,6 +152,10 @@ typedef struct {
     uint8_t rh;                        // RENHDRUM_SND_*, 0 = NONE; voice_reset clears it
     uint8_t rh_seen;                   // 1 once rh_address/rh_extra was looked up
     uint8_t rh_dev;                    // RH_DEV_* for Zonai shield device triggers; voice_reset clears it
+    uint8_t rh_haz;                    // AUDIO_HAZARD_* for live DualSense lightbar overrides; voice_reset clears it
+    uint8_t rh_haz_spatial;            // 1 when rh_haz is a spatial world loop requiring proximity gating
+    uint8_t rh_haz_flags;              // bit 0: discrete oneshot hit, bit 1: BGM_Temperature* stem
+    uint8_t rh_haz_silent;             // consecutive silent render frames while SV_STARTED
     uint8_t rh_vcm;                    // AUDIO_VCM_* for combat/impact audio-driven VCM; voice_reset clears it
     uint8_t rh_vcm_fresh;              // 1 on voice onset until consumed by audio_mixer_render
     uint8_t rh_vcm_mat;                // AUDIO_MAT_* terrain material for Stage 2C locomotion/surf
@@ -197,6 +201,17 @@ uint32_t audio_mixer_sink_written(AudioRenderer *r, int id);
 void audio_mixer_render(AudioRenderer *r, double seconds);   // after audio_voices_prepare, before voices advance
 void audio_mixer_rh_flush(void);
 uint64_t audio_mixer_blood_moon_ns(void);
+enum {
+    AUDIO_HAZARD_NONE   = 0,
+    AUDIO_HAZARD_GLOOM  = 1,
+    AUDIO_HAZARD_FIRE   = 2,
+    AUDIO_HAZARD_HEAT   = 3,
+    AUDIO_HAZARD_COLD   = 4,
+    AUDIO_HAZARD_FREEZE = 5,
+    AUDIO_HAZARD_SHOCK  = 6,
+};
+void audio_mixer_hazard_telemetry(uint64_t now_ns, int *out_hazard, uint32_t *out_ttl_ms, uint64_t *out_low_hp_ns);
+void audio_mixer_hazard_clear(int hazard);
 int audio_mixer_surf_telemetry(uint64_t now_ns, int *out_mat, int *out_edge, float *out_level);
 // Device pacing for the render thread at kern_now_ns `now`: 0 renders the next frame now, a positive value waits that
 // many ns (the ring is at its target), -1 leaves the pace to the render thread's timer (no device, renderer stopped,

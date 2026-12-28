@@ -641,7 +641,8 @@ static int cached_verbs[5] = {-1, -1, -1, -1, -1};
 static uint64_t cached_last_bow_ns;
 
 static uint32_t player_state_sample(InputGameplayState *gs_out, uint32_t *events_out) {
-    InputGameplayState gs = {.bow_hp = -1, .bow_hp_max = -1, .bow_arrows = 1, .shield_hp = -1, .shield_hp_max = -1};
+    InputGameplayState gs = {.bow_hp = -1, .bow_hp_max = -1, .bow_arrows = 1, .shield_hp = -1, .shield_hp_max = -1,
+                             .player_hp = -1, .player_hp_max = -1};
     uint32_t ev = 0;
     int v_arr[5] = {-1, -1, -1, -1, -1};
     if (!mouse_layout()->player_root_slot) goto out_empty;
@@ -667,6 +668,7 @@ static uint32_t player_state_sample(InputGameplayState *gs_out, uint32_t *events
     int verb_disarm = 0, verb_non_bow = 0, verb_non_shield = 0, verb_airborne = 0, verb_event = 0, verb_lock_on = 0;
     int verb_no_sprint = 0, verb_swim = 0, verb_land = 0, verb_jump = 0, verb_tired = 0;
     int verb_ride = 0, verb_glide = 0, verb_skydive = 0, verb_climb = 0, verb_dash_up = 0, verb_ladder = 0, verb_dive = 0;
+    int verb_shock = 0;
     for (int i = 0; i < 5; i++) {
         uint64_t s = guest_pointer(as + 0x1f0 + 8ull * i);
         if (!readable(s, 0x50)) continue;
@@ -687,7 +689,10 @@ static uint32_t player_state_sample(InputGameplayState *gs_out, uint32_t *events
                  v == VERB_INTERRUPT_GUARD_BREAK || v == VERB_INTERRUPT_GUARD_JUST_REPELLED ||
                  v == VERB_INTERRUPT_GUARD_JUST_REPELLED_DROP) verb_guard_impact = 1;
         else if (v == VERB_INTERRUPT_GUARD_BREAK_SHIELD_DROP || v == VERB_THROW_AWAY_SHIELD ||
-                 v == VERB_INTERRUPT_THROW_AWAY_SHIELD || v == VERB_INTERRUPT_SHOCK) verb_disarm = 1;
+                 v == VERB_INTERRUPT_THROW_AWAY_SHIELD || v == VERB_INTERRUPT_SHOCK) {
+            verb_disarm = 1;
+            if (v == VERB_INTERRUPT_SHOCK) verb_shock = 1;
+        }
         else if (v == VERB_TALK || v == VERB_LISTEN || v == VERB_INTERRUPT_WAIT_FOR_EVENT_START) verb_event = 1;
         if (is_non_bow_verb(v)) verb_non_bow = 1;
         if (is_non_shield_verb(v)) verb_non_shield = 1;
@@ -727,6 +732,29 @@ static uint32_t player_state_sample(InputGameplayState *gs_out, uint32_t *events
 
     uint64_t equip_user = guest_pointer(comps + 0x230);
     if (!game_object(equip_user, 0xb0)) equip_user = 0;
+
+    if (readable(comps, 0x300)) {
+        uint64_t pl_life = guest_pointer(comps + 0x2f8);
+        if (game_object(pl_life, 0x1840)) {
+            uint64_t cur_p = guest_pointer(pl_life + 0x1830);
+            if (readable(cur_p, 0x10)) {
+                int32_t hp = guest_s32(cur_p + 8);
+                if (hp >= 0 && hp <= 100000) gs.player_hp = hp;
+            }
+            uint64_t max_p = guest_pointer(pl_life + 0x1838);
+            if (readable(max_p, 0x10)) {
+                int32_t hp_max = guest_s32(max_p + 8);
+                if (hp_max > 0 && hp_max <= 100000) gs.player_hp_max = hp_max;
+            }
+        }
+        uint64_t pl_dead = guest_pointer(comps + 0x1c8);
+        if (game_object(pl_dead, 0x28)) {
+            uint32_t lf = (uint32_t)guest_s32(pl_dead + 0x20);
+            if ((lf & 0xeu) != 0 && (lf & 0xc000u) != 0x4000u) gs.player_dead = 1;
+        }
+    }
+    if (gs.player_hp == 0) gs.player_dead = 1;
+    gs.player_shocked = (uint8_t)(verb_shock != 0);
 
     int32_t wep_id = -1, bow_id = -1, shield_id = -1, arrow_id = -1;
     int wep_drawn = 0, wep_dead = 0;
@@ -1170,6 +1198,12 @@ static uint32_t player_state_sample(InputGameplayState *gs_out, uint32_t *events
                                                                      : "arrow",
                        last_fuse_heavy);
             }
+        } else if ((prev_arrow_att != 0 && arrow_att == 0) ||
+                   (prev_wep_att != 0 && wep_att == 0) ||
+                   (prev_shield_att != 0 && shield_att == 0)) {
+            /* Clear cached Fuse heavy/target metadata when an attachment is removed or switched away. */
+            last_fuse_heavy = 0;
+            last_fuse_target = 0;
         }
     }
 

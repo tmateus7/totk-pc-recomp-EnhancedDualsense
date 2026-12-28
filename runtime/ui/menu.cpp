@@ -1554,6 +1554,53 @@ static void hd_rumble_draw_dualsense_basic(int count, int scope_id, uint32_t act
         input_sync_speaker_routing();
     }
 
+    /* Dedicated DualSense "Enhanced Haptics" sub-tab / collapsible section for granular locomotion, sensor, and rain speaker controls. */
+    const ImGuiStyle &ds_st = ImGui::GetStyle();
+    ImGui::PushStyleColor(ImGuiCol_Header, ds_st.Colors[ImGuiCol_Button]);
+    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ds_st.Colors[ImGuiCol_ButtonHovered]);
+    ImGui::PushStyleColor(ImGuiCol_HeaderActive, ds_st.Colors[ImGuiCol_ButtonActive]);
+    char enh_hdr[128];
+    snprintf(enh_hdr, sizeof enh_hdr, "%s##ds_enhanced_haptics", menu_text(UI_MENU_HAPTICS_MODE));
+    ImGuiTreeNodeFlags enh_flags = (!master_off && input_haptics_extended()) ? ImGuiTreeNodeFlags_DefaultOpen : 0;
+    if (ImGui::CollapsingHeader(enh_hdr, enh_flags)) {
+        static const UiTextId loco_modes[] = {
+            UI_MENU_HAPTICS_LOCO_ALWAYS,
+            UI_MENU_HAPTICS_LOCO_SPRINT,
+            UI_MENU_OFF,
+        };
+        static const UiTextId sensor_prios[] = {
+            UI_MENU_HAPTICS_SENSOR_FIRST,
+            UI_MENU_HAPTICS_GAME_FIRST,
+        };
+        if (master_off) opt_disable_next_text(master_note);
+        else if (!input_haptics_extended()) opt_disable_next_text(menu_text(UI_MENU_HAPTICS_VANILLA));
+        else if (!input_haptics_body_on()) opt_disable_next_text(menu_text(UI_MENU_OFF));
+        opt_choice("TOTK_HAPTICS_WALK", UI_MENU_HAPTICS_WALK, loco_modes, 3, UI_MENU_HAPTICS_WALK_DESC);
+
+        if (master_off) opt_disable_next_text(master_note);
+        else if (!input_haptics_extended()) opt_disable_next_text(menu_text(UI_MENU_HAPTICS_VANILLA));
+        else if (!input_haptics_body_on()) opt_disable_next_text(menu_text(UI_MENU_OFF));
+        opt_choice("TOTK_HAPTICS_CLIMB", UI_MENU_HAPTICS_CLIMB, loco_modes, 3, UI_MENU_HAPTICS_CLIMB_DESC);
+
+        if (master_off) opt_disable_next_text(master_note);
+        else if (!input_haptics_extended()) opt_disable_next_text(menu_text(UI_MENU_HAPTICS_VANILLA));
+        else if (!input_haptics_body_on()) opt_disable_next_text(menu_text(UI_MENU_OFF));
+        opt_toggle("TOTK_HAPTICS_SENSOR", UI_MENU_HAPTICS_SENSOR, UI_MENU_HAPTICS_SENSOR_DESC);
+
+        if (master_off) opt_disable_next_text(master_note);
+        else if (!input_haptics_extended()) opt_disable_next_text(menu_text(UI_MENU_HAPTICS_VANILLA));
+        else if (!input_haptics_sensor_on()) opt_disable_next_text(menu_text(UI_MENU_OFF));
+        opt_choice("TOTK_HAPTICS_SENSOR_PRIORITY", UI_MENU_HAPTICS_SENSOR_PRIO, sensor_prios, 2,
+                   UI_MENU_HAPTICS_SENSOR_PRIO_DESC);
+
+        if (master_off) opt_disable_next_text(master_note);
+        else if (!input_haptics_extended()) opt_disable_next_text(menu_text(UI_MENU_HAPTICS_VANILLA));
+        else if (!input_haptics_speaker_on()) opt_disable_next_text(menu_text(UI_MENU_OFF));
+        else if (input_speaker_routing() == INPUT_SPEAKER_GAME) opt_disable_next_text(menu_text(UI_MENU_SPEAKER_GAME));
+        opt_toggle("TOTK_HAPTICS_RAIN_SPEAKER", UI_MENU_HAPTICS_RAIN_SPEAKER, UI_MENU_HAPTICS_RAIN_SPEAKER_DESC);
+    }
+    ImGui::PopStyleColor(3);
+
     for (int i = 0; i < count; i++) {
         const RenHdcOption *o = rh_option_at(i);
         if (!hd_rumble_opt_supported(o)) continue;
@@ -1749,6 +1796,11 @@ static void rows_hd_rumble(float scale) {
             cfg_set("TOTK_HAPTICS_BODY", "1");
             cfg_set("TOTK_HAPTICS_ADAPTIVE_TRIGGERS", "1");
             cfg_set("TOTK_HAPTICS_TRIGGER_VIBRATION", "1");
+            cfg_set("TOTK_HAPTICS_WALK", "sprint");
+            cfg_set("TOTK_HAPTICS_CLIMB", "always");
+            cfg_set("TOTK_HAPTICS_SENSOR", "1");
+            cfg_set("TOTK_HAPTICS_SENSOR_PRIORITY", "game_first");
+            cfg_set("TOTK_HAPTICS_RAIN_SPEAKER", "0");
             cfg_set("TOTK_HAPTICS_SPEAKER", "1");
             input_sync_speaker_routing();
             opt_save_soon();
@@ -1800,6 +1852,31 @@ static void rows_hd_rumble(float) {
                UI_MENU_HAPTICS_ADAPTIVE_TRIGGERS_DESC);
     opt_toggle("TOTK_HAPTICS_TRIGGER_VIBRATION", UI_MENU_HAPTICS_TRIGGER_VIBRATION,
                UI_MENU_HAPTICS_TRIGGER_VIBRATION_DESC);
+    static const UiTextId loco_modes[] = {
+        UI_MENU_HAPTICS_LOCO_ALWAYS,
+        UI_MENU_HAPTICS_LOCO_SPRINT,
+        UI_MENU_OFF,
+    };
+    static const UiTextId sensor_prios[] = {
+        UI_MENU_HAPTICS_SENSOR_FIRST,
+        UI_MENU_HAPTICS_GAME_FIRST,
+    };
+    if (!input_haptics_extended()) opt_disable_next_text(menu_text(UI_MENU_HAPTICS_VANILLA));
+    else if (!input_haptics_body_on()) opt_disable_next_text(menu_text(UI_MENU_OFF));
+    opt_choice("TOTK_HAPTICS_WALK", UI_MENU_HAPTICS_WALK, loco_modes, 3, UI_MENU_HAPTICS_WALK_DESC);
+    if (!input_haptics_extended()) opt_disable_next_text(menu_text(UI_MENU_HAPTICS_VANILLA));
+    else if (!input_haptics_body_on()) opt_disable_next_text(menu_text(UI_MENU_OFF));
+    opt_choice("TOTK_HAPTICS_CLIMB", UI_MENU_HAPTICS_CLIMB, loco_modes, 3, UI_MENU_HAPTICS_CLIMB_DESC);
+    if (!input_haptics_extended()) opt_disable_next_text(menu_text(UI_MENU_HAPTICS_VANILLA));
+    else if (!input_haptics_body_on()) opt_disable_next_text(menu_text(UI_MENU_OFF));
+    opt_toggle("TOTK_HAPTICS_SENSOR", UI_MENU_HAPTICS_SENSOR, UI_MENU_HAPTICS_SENSOR_DESC);
+    if (!input_haptics_extended()) opt_disable_next_text(menu_text(UI_MENU_HAPTICS_VANILLA));
+    else if (!input_haptics_sensor_on()) opt_disable_next_text(menu_text(UI_MENU_OFF));
+    opt_choice("TOTK_HAPTICS_SENSOR_PRIORITY", UI_MENU_HAPTICS_SENSOR_PRIO, sensor_prios, 2,
+               UI_MENU_HAPTICS_SENSOR_PRIO_DESC);
+    if (!input_haptics_extended()) opt_disable_next_text(menu_text(UI_MENU_HAPTICS_VANILLA));
+    else if (!input_haptics_speaker_on()) opt_disable_next_text(menu_text(UI_MENU_OFF));
+    opt_toggle("TOTK_HAPTICS_RAIN_SPEAKER", UI_MENU_HAPTICS_RAIN_SPEAKER, UI_MENU_HAPTICS_RAIN_SPEAKER_DESC);
     if (!input_haptics_extended()) opt_disable_next_text(menu_text(UI_MENU_HAPTICS_VANILLA));
     opt_toggle("TOTK_HAPTICS_SPEAKER", UI_MENU_HAPTICS_SPEAKER, UI_MENU_HAPTICS_SPEAKER_DESC);
     if (!input_haptics_extended()) opt_disable_next_text(menu_text(UI_MENU_HAPTICS_VANILLA));

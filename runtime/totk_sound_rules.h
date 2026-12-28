@@ -66,4 +66,6 @@ static const char TOTK_SOUND_RULES[] =
     "Sys_WarpMarker_=DEVICE\n"
     "DmF_SY_MapOpen_Pad_=DEVICE\n"
     "# Canh bao (chi tay cam)\n"
-    "SpObj_BatteryLow=ALERT\n";
+    "SpObj_BatteryLow=ALERT\n"
+    "# Moi truong (optional speaker routing via dualsense_snd_env)\n"
+    "Env_Rain_Near=ENV\n";

@@ -110,6 +110,10 @@ typedef struct {
     uint8_t low_stamina;
     uint8_t climb_dash;
     uint8_t player_moving;
+    int32_t player_hp;
+    int32_t player_hp_max;
+    uint8_t player_dead;
+    uint8_t player_shocked;
 } InputGameplayState;
 uint32_t input_player_state(void);
 void input_gameplay_state(InputGameplayState *out);
@@ -142,6 +146,12 @@ int menu_cursor_camera(void);
 int menu_cursor_nonplay(void);
 // Autobuild overlay (AutoBuilder_00) is open (0 on older builds). Works even when TOTK_MENU_CURSOR=0.
 int menu_cursor_autobuild(void);
+// Pause menu (Pouch_00), Game Over screen (GameOver_00), or Cutscene/Loading fade is open (0 on older builds).
+int menu_cursor_pouch(void);
+int menu_cursor_game_over(void);
+int menu_cursor_cutscene(void);
+int menu_cursor_hud_hazard(void);
+int menu_cursor_hud_temp_valid(void);
 // menu_cursor.c, the game's menus by name for quicksave.c (game thread, 1.4.3): a screen of that layout is open; the
 // screen with the focus box (its layout name) and the focused node, 0 with none; the focused screen's shown button of
 // parts layout parts with root pane root (usable_out: it can be pressed), 0 none; the load list's first entry with a
@@ -246,6 +256,20 @@ int input_haptics_extended(void);
 int input_haptics_body_on(void);
 int input_haptics_adaptive_triggers_on(void);
 int input_haptics_trigger_vib_on(void);
+int input_haptics_sensor_on(void);
+int input_haptics_rain_speaker_on(void);
+enum {
+    INPUT_HAPTICS_LOCO_ALWAYS = 0,
+    INPUT_HAPTICS_LOCO_SPRINT = 1,
+    INPUT_HAPTICS_LOCO_OFF    = 2,
+};
+enum {
+    INPUT_SENSOR_PRIO_SENSOR_FIRST = 0,
+    INPUT_SENSOR_PRIO_GAME_FIRST   = 1,
+};
+int input_haptics_walk_mode(void);
+int input_haptics_climb_mode(void);
+int input_haptics_sensor_priority(void);
 int input_haptics_speaker_on(void);
 enum {
     INPUT_SPEAKER_BOTH       = 0,

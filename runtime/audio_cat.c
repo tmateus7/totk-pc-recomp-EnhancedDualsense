@@ -37,6 +37,9 @@
 #define RENHDRUM_SND_WEAPON 2
 #define RENHDRUM_SND_HIT 3
 #endif
+#ifndef RENHDRUM_SND_ENV
+#define RENHDRUM_SND_ENV 7
+#endif
 
 int rh_pad_gate(int cls, int is_bow_name, int bow_recent, int is_player_hit, float near) {
     if (cls != RENHDRUM_SND_WEAPON && cls != RENHDRUM_SND_HIT) return cls;
@@ -72,6 +75,8 @@ static Coef coefs[COEF_CAP];
 typedef struct {
     uint64_t guest;
     uint8_t cat;
+    uint8_t vcm;
+    uint8_t mat;
 } Decoder;
 
 static Decoder decoders[64];             // the category each Opus decoder produced last; under decoder_lock
@@ -142,6 +147,86 @@ static int has_any_token(const char *name, const char *const *tokens, size_t cou
     return 0;
 }
 
+/* Hazard / low-HP telemetry classifier for DualSense RGB lightbar overrides:
+ * Low nibble: 1=GLOOM, 2=FIRE, 3=HEAT, 4=COLD, 5=FREEZE, 6=SHOCK, 7=LOW_HP_ALERT, 0=NONE.
+ * Bit 0x10: spatial world/chemical cue requiring proximity gating (near >= 0.35) so distant pools/campfires don't tint Link's LED. */
+static int audio_cat_hazard_from_name(const char *name) {
+    if (!name || !name[0]) return 0;
+    if (strncmp(name, "BGM_TemperatureBurn", 19) == 0) return 2;
+    if (strncmp(name, "BGM_TemperatureHot", 18) == 0) return 3;
+    if (strncmp(name, "BGM_TemperatureCold", 19) == 0 ||
+        strncmp(name, "Env_FieldWind_Cold", 18) == 0) return 4;
+    if (strncmp(name, "Env_Miasma_Area", 15) == 0 ||
+        strncmp(name, "Env_Miasma_OpeningField", 23) == 0) return 1 | 0x10;
+    if (strncmp(name, "Sys_HeartAlert_", 15) == 0 ||
+        strncmp(name, "Sys_Life_Pinch", 14) == 0 ||
+        strncmp(name, "Sys_Life_Low", 12) == 0) return 7;
+    if (strncmp(name, "Sys_HeartMax_Down", 17) == 0 ||
+        strncmp(name, "UI_PlayerStatus_HardHeartBreak", 30) == 0) return 1;
+
+    if (ci_str_has(name, "_Vo_") || strncasecmp(name, "Vo_", 3) == 0 ||
+        ci_str_has(name, "Voice") || ci_str_has(name, "Enemy") ||
+        ci_str_has(name, "Boss") || strncasecmp(name, "Npc_", 4) == 0 ||
+        ci_str_has(name, "Arrow") || ci_str_has(name, "Rod")) {
+        return 0;
+    }
+
+    if (strncmp(name, "Miasma_Appearance_", 18) == 0 ||
+        strncmp(name, "Miasma_Appear_Short", 19) == 0 ||
+        strncmp(name, "Miasma_Area_ms", 14) == 0) {
+        return 1 | 0x10;
+    }
+    if (ci_str_has(name, "Miasma_Damage") ||
+        ci_str_has(name, "Damage_Miasma") ||
+        ci_str_has(name, "MiasmaDamage")) {
+        return 1;
+    }
+    if (strncmp(name, "ExpandField_Elec_Player", 23) == 0 ||
+        strncmp(name, "Hit_Electric_Shocked", 20) == 0 ||
+        strncmp(name, "Pl_Electric", 11) == 0 ||
+        strncmp(name, "Pl_Shock", 8) == 0) {
+        return 6;
+    }
+    if (strncmp(name, "SE_Elec_Vigorously", 18) == 0 ||
+        strncmp(name, "Chemical_Electricity", 20) == 0 ||
+        strncmp(name, "Chemical_ElectricWater", 22) == 0 ||
+        strncmp(name, "ElectricShock", 13) == 0) {
+        return 6 | 0x10;
+    }
+    if (strncmp(name, "Pl_IceBreaking", 14) == 0 ||
+        strncmp(name, "ExpandField_Ice_Player", 22) == 0 ||
+        strncmp(name, "Pl_Freeze", 9) == 0 ||
+        strncmp(name, "Player_Freeze", 13) == 0) {
+        return 5;
+    }
+    if (strncmp(name, "SE_Ice_Vigorously", 17) == 0) {
+        return 5 | 0x10;
+    }
+    if (strncmp(name, "Pl_Burn", 7) == 0 ||
+        strncmp(name, "Player_Burn", 11) == 0) {
+        return 2;
+    }
+    if (strncmp(name, "SE_Fire_Vigorously", 18) == 0 ||
+        strncmp(name, "SE_Fire_IGNITION", 16) == 0 ||
+        strncmp(name, "Fire_Ignition_M", 15) == 0 ||
+        strncmp(name, "SE_BurnedOut", 12) == 0 ||
+        strncmp(name, "SE_Ivy_Burning", 14) == 0 ||
+        strncmp(name, "Chemical_BlueFire_BurnStart", 27) == 0 ||
+        strncmp(name, "Chemical_Fire_OnBoost", 21) == 0) {
+        return 2 | 0x10;
+    }
+    if (strncmp(name, "SpObj_SnowMachine_CastCold", 26) == 0) {
+        return 4 | 0x10;
+    }
+    if (ci_str_has(name, "Damage_Cold") || ci_str_has(name, "Cold_Damage")) {
+        return 4;
+    }
+    if (ci_str_has(name, "Damage_Heat") || ci_str_has(name, "Heat_Damage")) {
+        return 3;
+    }
+    return 0;
+}
+
 int audio_cat_vcm_kind_from_name(const char *name) {
     if (!name || !name[0]) return AUDIO_VCM_NONE;
 
@@ -163,6 +248,10 @@ int audio_cat_vcm_kind_from_name(const char *name) {
          strncmp(name, "Bow_Fuse", 8) == 0 ||
          strncmp(name, "ScraBuild_Arrow", 15) == 0)) {
         return AUDIO_VCM_ARROW_FUSE;
+    }
+    // Check explicit hazard / low-HP cues before generic Elec + _lp arrow-fuse rules so SE_Elec_Vigorously_lp stays HAZARD_ENV.
+    if (audio_cat_hazard_from_name(name) != 0) {
+        return AUDIO_VCM_HAZARD_ENV;
     }
     if (!ci_str_has(name, "_Vo_") && strncasecmp(name, "Vo_", 3) != 0 &&
         strncasecmp(name, "Npc_Sage_", 9) != 0 && strncasecmp(name, "ZonauBoss_", 10) != 0 &&
@@ -282,6 +371,31 @@ int audio_cat_vcm_kind_from_name(const char *name) {
          strncmp(name, "Pl_SpinAttack", 13) == 0 ||
          strncmp(name, "PlayerBeam_", 11) == 0)) {
         return AUDIO_VCM_SWING;
+    }
+
+    // Streamed temperature / gloom environment loops -> live DualSense LED telemetry (no VCM rumble).
+    if (strncmp(name, "BGM_TemperatureBurn", 19) == 0 ||
+        strncmp(name, "BGM_TemperatureHot", 18) == 0 ||
+        strncmp(name, "BGM_TemperatureCold", 19) == 0 ||
+        strncmp(name, "Env_FieldWind_Cold", 18) == 0 ||
+        strncmp(name, "Env_Miasma_Area", 15) == 0) {
+        return AUDIO_VCM_HAZARD_ENV;
+    }
+
+    // Tier-3-only enemy/item drop & debris filtering:
+    // Suppress light/small Fol_Mt_* drags/rolls/drops and Plant_HopBush_* bounces; allow only Tier-3 heavy/boss drops.
+    if (strncmp(name, "Plant_HopBush", 13) == 0) {
+        return AUDIO_VCM_NONE;
+    }
+    if (strncmp(name, "Fol_Mt_", 7) == 0) {
+        static const char *const tier3_tokens[] = {
+            "Large", "Huge", "Giant", "Boss", "Heavy", "Golem", "Dragon",
+            "Lynel", "Hinox", "Talus", "Frox", "Gleeok", "Molduga", "Phantom", "Ganondorf",
+        };
+        if (has_any_token(name, tier3_tokens, sizeof tier3_tokens / sizeof *tier3_tokens)) {
+            return AUDIO_VCM_LAND;
+        }
+        return AUDIO_VCM_NONE;
     }
 
     // Light foliage / grass cuts & bush rustles (distinguished from heavy solid hits)
@@ -441,6 +555,20 @@ int audio_cat_vcm_kind_from_name(const char *name) {
         }
     }
 
+    // Exclude Pause Menu (Plus) UI sounds from VCM triggers to prevent spurious menu-open vibration.
+    if (strncmp(name, "Sys_PauseMenu_", 14) == 0 ||
+        strncmp(name, "PauseMenu_", 10) == 0 ||
+        strncmp(name, "Pouch_", 6) == 0) {
+        return AUDIO_VCM_NONE;
+    }
+
+    // Purah Pad Sensor proximity pings (gradual vibration curve, gated by TOTK_HAPTICS_SENSOR)
+    if (strncmp(name, "PuruaPad_PuruaSensorOn_", 23) == 0 ||
+        strncmp(name, "Sys_Item_PuruaSensor", 20) == 0 ||
+        strncmp(name, "Sys_Map_SensorOnEvent", 21) == 0) {
+        return AUDIO_VCM_SENSOR;
+    }
+
     // Purah Pad / Slate pull-out & close (excludes proximity sensor beeps and map/UI cursors)
     if (strncmp(name, "PuruaPad_Open_", 14) == 0 ||
         strncmp(name, "PuruaPad_Close_", 15) == 0 ||
@@ -574,6 +702,8 @@ int audio_cat_vcm_kind_from_name(const char *name) {
 
 int audio_cat_material_from_name(const char *name) {
     if (!name) return AUDIO_MAT_DEFAULT;
+    int haz = audio_cat_hazard_from_name(name);
+    if (haz != 0) return haz;
     if (strncmp(name, "Fol_Pl_Water", 12) == 0 || strncmp(name, "Fol_Cmn_Water", 13) == 0 ||
         strncmp(name, "Water_Pl_", 9) == 0 || strncmp(name, "WaterLava_Pl_", 13) == 0 ||
         strncmp(name, "Water_Out_", 10) == 0 || strncmp(name, "Pl_WaterTrackBog", 16) == 0 ||
@@ -648,7 +778,9 @@ int audio_cat_material_from_path(const char *path) {
 
 int audio_cat_vcm_gate(int kind, const char *name, int bow_recent, float near) {
     if (kind == AUDIO_VCM_NONE) return 0;
-    if (kind == AUDIO_VCM_PAD_TOGGLE || kind == AUDIO_VCM_STAMINA_LOW || kind == AUDIO_VCM_ABILITY_WHEEL) return 1;
+    if (kind == AUDIO_VCM_PAD_TOGGLE || kind == AUDIO_VCM_STAMINA_LOW ||
+        kind == AUDIO_VCM_ABILITY_WHEEL || kind == AUDIO_VCM_SENSOR ||
+        kind == AUDIO_VCM_HAZARD_ENV) return 1;
     if (kind == AUDIO_VCM_EXPLOSION || kind == AUDIO_VCM_SURF_FAST ||
         kind == AUDIO_VCM_SURF_EDGE || kind == AUDIO_VCM_RAIN) {
         return near >= 0.15f ? 1 : 0;
@@ -680,9 +812,12 @@ int audio_cat_vcm_gate(int kind, const char *name, int bow_recent, float near) {
     if (kind == AUDIO_VCM_CLIMB_GRAB) {
         return near >= 0.05f ? 1 : 0;
     }
-    if (name && (!strncmp(name, "Hit_Player_", 11) || !strncmp(name, "Weapon_Broken", 13) ||
+    if (name && (!strncmp(name, "Hit_Player_", 11) ||
                  !strncmp(name, "Pl_SpinAttack", 13) || !strncmp(name, "PlayerBeam_", 11))) {
         return 1;
+    }
+    if (name && !strncmp(name, "Weapon_Broken", 13)) {
+        return near >= 0.45f ? 1 : 0;
     }
     if (name && (!strncmp(name, "Arrow_Hit_", 10) || !strncmp(name, "ArrowBounceCommon", 17) ||
                  !strncmp(name, "Fol_Obj_Arrow_Land_", 19) || !strncmp(name, "BombArrow_Shoot", 15))) {
@@ -854,6 +989,7 @@ int audio_cat_rh_from_path(const char *path) {
     };
     if (!path || strncmp(path, "Sound/Resource/Stream/", 22)) return 0;
     const char *name = path + 22;
+    if (!strncmp(name, "Env_Rain_Near", 13)) return RENHDRUM_SND_ENV;
     for (size_t i = 0; i < sizeof device_prefixes / sizeof *device_prefixes; i++) {
         size_t len = strlen(device_prefixes[i]);
         if (!strncmp(name, device_prefixes[i], len)) return RENHDRUM_SND_DEVICE;
@@ -1134,11 +1270,17 @@ int audio_cat_scan_bars_vcm(const void *data, uint64_t size) {
 void audio_cat_on_opus_decode(uint64_t decoder_guest, uint64_t in_addr, uint64_t out_addr, uint64_t out_size) {
     if (!out_addr || !out_size) return;
     int cat = audio_cat_lookup(in_addr);
+    int vcm_mat = AUDIO_MAT_DEFAULT;
+    int vcm = audio_cat_lookup_vcm_ex(0, 0, in_addr, &vcm_mat);
     plat_mutex_lock(&decoder_lock);
     int slot = -1;
     for (int i = 0; i < 64 && decoder_guest; i++)
         if (decoders[i].guest == decoder_guest) slot = i;
     if (cat == AUDIO_CAT_UNKNOWN && slot >= 0) cat = decoders[slot].cat;
+    if (vcm == AUDIO_VCM_NONE && slot >= 0) {
+        vcm = decoders[slot].vcm;
+        vcm_mat = decoders[slot].mat;
+    }
     if (cat == AUDIO_CAT_UNKNOWN) cat = AUDIO_CAT_SFX;
     if (decoder_guest) {
         if (slot < 0) {
@@ -1146,6 +1288,8 @@ void audio_cat_on_opus_decode(uint64_t decoder_guest, uint64_t in_addr, uint64_t
             decoders[slot].guest = decoder_guest;
         }
         decoders[slot].cat = (uint8_t)cat;
+        decoders[slot].vcm = (uint8_t)vcm;
+        decoders[slot].mat = (uint8_t)vcm_mat;
     }
     plat_mutex_unlock(&decoder_lock);
 
@@ -1153,7 +1297,7 @@ void audio_cat_on_opus_decode(uint64_t decoder_guest, uint64_t in_addr, uint64_t
     uint32_t depth = range_head < 32 ? range_head : 32;
     for (uint32_t k = 0; k < depth; k++) {
         Range *r = &ranges[(range_head - 1 - k) & (RANGE_CAP - 1)];
-        if (r->cat != (uint8_t)cat) continue;
+        if (r->cat != (uint8_t)cat || r->vcm != (uint8_t)vcm || r->mat != (uint8_t)vcm_mat) continue;
         uint64_t lo = r->start > 65536 ? r->start - 65536 : 0, hi = r->end + 65536;
         if (out_addr >= lo && out_addr + out_size <= hi) {
             if (out_addr < r->start) r->start = out_addr;
@@ -1163,7 +1307,7 @@ void audio_cat_on_opus_decode(uint64_t decoder_guest, uint64_t in_addr, uint64_t
         }
     }
     plat_mutex_unlock(&range_lock);
-    audio_cat_tag_range(out_addr, out_size, cat);
+    audio_cat_tag_range_vcm(out_addr, out_size, cat, 0, vcm, vcm_mat);
 }
 
 void audio_cat_log_tables(void) {
